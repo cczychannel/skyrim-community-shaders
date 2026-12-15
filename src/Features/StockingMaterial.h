@@ -1,9 +1,11 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "Buffer.h"
@@ -97,6 +99,8 @@ public:
 
 	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
+	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
 	/** @brief Read-only: lists the currently equipped garment subtrees and their diffuse textures. */
@@ -127,6 +131,8 @@ public:
 	bool saveStatusOk = true;
 	bool previewActive = true;
 	bool previewWindowOpen = true;
+	std::atomic<bool> shaderHijackTest{ true };  // validation mode: keep native/PBR material, force our shader
+	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string exportStatus;
 	bool exportStatusOk = true;
 	bool customNormalsScanned = false;

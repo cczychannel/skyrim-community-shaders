@@ -6,6 +6,8 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Stocking/BSLightingShaderMaterialStocking.h"
+#include "TruePBR.h"
+#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/UI.h"
 #include "Utils/DebugSection.h"
 
@@ -303,9 +305,26 @@ namespace
 				return renderPasses;
 			}
 
-			feature.EnsureStockingMaterial(a_property);
-			if (!IsStockingMaterial(a_property->material)) {
-				return renderPasses;
+			if (feature.shaderHijackTest.load(std::memory_order_relaxed)) {
+				auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
+				const bool alreadyStocking = IsStockingMaterial(a_property->material);
+				if (!alreadyStocking && !feature.IsShaderHijackMaterial(base)) {
+					return renderPasses;
+				}
+				if (!alreadyStocking && feature.hijackLogged.insert(base).second) {
+					const bool isPbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(base);
+					const auto* def = feature.FindDefinition(base);
+					logger::info("[StockingMaterial] hijack-test matched '{}': {} material (feature {}, diffuse '{}')",
+						def ? def->name : std::string("<unknown>"),
+						isPbr ? "PBR" : "native",
+						static_cast<int>(base ? base->GetFeature() : RE::BSShaderMaterial::Feature::kDefault),
+						base && base->diffuseTexture ? base->diffuseTexture->name.c_str() : "");
+				}
+			} else {
+				feature.EnsureStockingMaterial(a_property);
+				if (!IsStockingMaterial(a_property->material)) {
+					return renderPasses;
+				}
 			}
 
 			for (auto* pass = renderPasses->head; pass != nullptr; pass = pass->next) {
@@ -386,8 +405,10 @@ namespace
 			auto& feature = globals::features::stockingMaterial;
 			if (feature.loaded && feature.loadedDefinitions && a_pass && a_pass->shaderProperty) {
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
-					property && IsStockingMaterial(property->material)) {
-					if (const auto* def = feature.FindDefinition(static_cast<RE::BSLightingShaderMaterialBase*>(property->material))) {
+					property && property->material) {
+					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
+					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base)) {
+						if (const auto* def = feature.FindDefinition(base)) {
 						if (def->dataTexture) {
 							ID3D11ShaderResourceView* srv = def->dataTexture->srv.get();
 							globals::d3d::context->PSSetShaderResources(124, 1, &srv);
@@ -399,6 +420,7 @@ namespace
 							globals::d3d::context->PSSetShaderResources(125, 1, &knitSrv);
 						}
 					}
+					}
 				}
 			}
 			func(a_shader, a_pass, a_renderFlags);
@@ -409,7 +431,8 @@ namespace
 	{
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSLightingShaderMaterialBase const* a_material)
 		{
-			if (a_material && IsStockingMaterial(a_material)) {
+			auto& feature = globals::features::stockingMaterial;
+			if (a_material && (IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material))) {
 				SetupStockingMaterialConstants(a_shader, a_material);
 				return;
 			}
@@ -429,8 +452,12 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 		return;
 	}
 	auto* property = static_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
-	if (property->material && IsStockingMaterial(property->material)) {
-		g_stockingRenderPass = true;
+	if (property->material) {
+		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
+		auto& feature = globals::features::stockingMaterial;
+		if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base)) {
+			g_stockingRenderPass = true;
+		}
 	}
 }
 
@@ -847,6 +874,26 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 	return it != byTexture.end() ? &definitions[it->second] : nullptr;
 }
 
+bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	if (!shaderHijackTest.load(std::memory_order_relaxed) || !a_material) {
+		return false;
+	}
+	if (a_material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
+		return false;
+	}
+	if (IsStockingMaterial(a_material)) {
+		return false;
+	}
+	// Same special-material exclusions as the regular conversion path.
+	const auto feature = a_material->GetFeature();
+	if (feature == RE::BSShaderMaterial::Feature::kEye || feature == RE::BSShaderMaterial::Feature::kFaceGen ||
+		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
+		return false;
+	}
+	return FindDefinition(a_material) != nullptr;
+}
+
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
 {
 	if (!a_property || !a_property->material) {
@@ -1037,6 +1084,11 @@ void StockingMaterial::DrawSettings()
 			requestTextureExport();
 		}
 		Util::SettingHint(T("feature.stocking_material.preview_hint", "UI scaffold: the sections below follow the agreed bake/runtime split. Stop Preview closes the preview window and hides the bake/preview sections; Runtime Shader stays available. Output Textures is the export entry point; the actual baker is a later step."), false);
+		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
+		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
+			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
+		}
+		Util::SettingHint(T("feature.stocking_material.hijack_test_hint", "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. The final hijack will match fused BaseColor + Normal pairs. Uncheck to restore the old material-conversion path."), false);
 		if (!previewActive) {
 			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — standby. Runtime Shader remains editable; the model keeps the last previewed material."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}

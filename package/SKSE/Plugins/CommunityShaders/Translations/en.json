@@ -4274,6 +4274,8 @@
     "feature.stocking_material.glossiness_hint": "Controls the width of the highlight band.",
     "feature.stocking_material.highlight_hue": "Highlight Hue",
     "feature.stocking_material.highlight_hue_hint": "Separate HSB hue for the highlight tint: 0 = red, 1/3 = green, 2/3 = blue.",
+    "feature.stocking_material.hijack_test": "Hijack Test: keep native/PBR material (force our shader)",
+    "feature.stocking_material.hijack_test_hint": "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. The final hijack will match fused BaseColor + Normal pairs. Uncheck to restore the old material-conversion path.",
     "feature.stocking_material.key_feature_1": "Material definitions in Data\\StockingMaterials",
     "feature.stocking_material.key_feature_2": "Anisotropic fabric highlight",
     "feature.stocking_material.key_feature_3": "No mesh selection or per-draw masking",
