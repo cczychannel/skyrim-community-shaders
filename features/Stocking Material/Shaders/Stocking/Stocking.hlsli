@@ -16,7 +16,7 @@
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, alpha-driven tint
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: unused, tint colour brightness (HSB value), emission strength, opacity contrast
+//   texel 4: unused, tint colour brightness (HSB value), emission strength, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
@@ -67,9 +67,12 @@ namespace Stocking
 		// Coverage is the master switch for every added colour: at Coverage=0 the fabric keeps
 		// its original colour, and hue/saturation do not touch it either.
 		const float coverage = saturate(params2.z);
-		// Alpha Driven Tint is a secondary Coverage switch: low original alpha => less recolouring.
-		// It only scales the colour mix and never modifies the output alpha.
-		const float alphaMask = lerp(1.0, saturate(a_sourceAlpha), saturate(params2.w));
+		// Alpha Driven Tint is a secondary Coverage switch. Its alpha source is the original
+		// texture alpha AFTER the Transparency slider; it only scales the colour mix and never
+		// modifies the output alpha.
+		const float transparency = saturate(params4.w);
+		const float drivenAlpha = saturate(a_sourceAlpha) * (1.0 - transparency);
+		const float alphaMask = lerp(1.0, drivenAlpha, saturate(params2.w));
 		const float effectiveCoverage = coverage * alphaMask;
 		float3 tint = a_material.BaseColor;
 		if (effectiveCoverage > 0.0) {
@@ -236,23 +239,18 @@ namespace Stocking
 	}
 
 	/**
-	 * @brief Applies the two opacity sliders to the final texture alpha.
+	 * @brief Applies the two opacity sliders to the final alpha.
 	 *
-	 * Opacity Contrast stretches the original texture alpha around 0.5 (fully transparent stays 0,
-	 * fully opaque stays 1), so mid alpha values become more/less transparent; it has no effect on
-	 * a fully opaque texture. Overall Opacity then scales the result (1 = unchanged, 0 = invisible).
-	 * Both are independent of Coverage and only touch the output alpha, never the RGB colour.
+	 * Transparency multiplies opacity linearly (0 = unchanged, 1 = fully transparent) and only
+	 * ever lowers it; the same scaled source alpha is what Alpha Driven Tint reads. Overall
+	 * Opacity then scales the final alpha (1 = unchanged, 0 = invisible). Both are independent of
+	 * Coverage and only touch alpha, never the RGB colour.
 	 */
-	float ApplyOpacity(float a_alpha, float a_sourceAlpha)
+	float ApplyOpacity(float a_alpha)
 	{
-		const float contrast = clamp(Param(4).w, 0.0, 2.0);
+		const float transparency = saturate(Param(4).w);
 		const float overall = saturate(Param(5).z);
-		// The contrast curve reads the same original texture alpha as Alpha Driven Tint; the
-		// resulting ratio is applied to the final alpha so material/vertex alpha still survive.
-		const float source = saturate(a_sourceAlpha);
-		const float contrasted = lerp(source, smoothstep(0.0, 1.0, source), contrast);
-		const float contrastGain = source > 1e-4 ? contrasted / source : 1.0;
-		return saturate(a_alpha * contrastGain * overall);
+		return saturate(a_alpha * (1.0 - transparency) * overall);
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)

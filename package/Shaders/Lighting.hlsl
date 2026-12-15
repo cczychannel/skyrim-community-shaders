@@ -3235,7 +3235,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif  // ANISOTROPIC_ALPHA
 
 #		if defined(CS_STOCKING_MATERIAL)
-	alpha = Stocking::ApplyOpacity(alpha, baseColor.w);
+	alpha = Stocking::ApplyOpacity(alpha);
 #		endif
 
 	psout.Diffuse.w = alpha;

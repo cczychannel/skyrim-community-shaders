@@ -338,7 +338,7 @@ namespace
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.alphaDrivenTint,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
-			0.0f, a_definition.tintColorValue, a_definition.emission, a_definition.opacityContrast,
+			0.0f, a_definition.tintColorValue, a_definition.emission, a_definition.transparency,
 			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
@@ -708,7 +708,7 @@ void StockingMaterial::LoadDefinitions()
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 			def.tintThickness = config.value("tintThickness", def.tintThickness);
 			def.emission = std::max(config.value("emission", def.emission), 0.0f);
-			def.opacityContrast = std::clamp(config.value("opacityContrast", def.opacityContrast), 0.0f, 2.0f);
+			def.transparency = std::clamp(config.value("transparency", def.transparency), 0.0f, 1.0f);
 			def.overallOpacity = std::clamp(config.value("overallOpacity", def.overallOpacity), 0.0f, 1.0f);
 
 			for (auto& texture : def.textures) {
@@ -916,7 +916,7 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["tintSpecularTint"] = a_definition.tintSpecularTint;
 	config["tintThickness"] = a_definition.tintThickness;
 	config["emission"] = a_definition.emission;
-	config["opacityContrast"] = std::clamp(a_definition.opacityContrast, 0.0f, 2.0f);
+	config["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
 	config["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
 
 	std::filesystem::path path(a_definition.sourceFile);
@@ -1117,15 +1117,15 @@ void StockingMaterial::DrawSettings()
 		ImGui::SliderFloat(emissionLabel, &def.emission, 0.0f, 2.0f, "%.2f");
 		Util::SettingHint(T("feature.stocking_material.emission_hint", "Self-illumination added on top of the lighting, using the tinted fabric colour (0 = off)."), false);
 
-		const char* opacityContrastLabel = T("feature.stocking_material.opacity_contrast", "Opacity Contrast");
-		Util::FitNextItemWithLabel(opacityContrastLabel);
-		ImGui::SliderFloat(opacityContrastLabel, &def.opacityContrast, 0.0f, 2.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.opacity_contrast_hint", "Strengthens the alpha contrast of the original texture alpha (0..2): more transparent parts become more transparent, opaque parts stay opaque; strong values can split the fabric into transparent and opaque areas. No effect on fully opaque textures; independent of Coverage."), false);
+		const char* transparencyLabel = T("feature.stocking_material.transparency", "Transparency");
+		Util::FitNextItemWithLabel(transparencyLabel);
+		ImGui::SliderFloat(transparencyLabel, &def.transparency, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.transparency_hint", "Multiplies opacity linearly: 0 = unchanged, 1 = fully transparent. Never raises opacity. Also becomes the alpha source for Alpha Driven Tint; independent of Coverage."), false);
 
 		const char* overallOpacityLabel = T("feature.stocking_material.overall_opacity", "Overall Opacity");
 		Util::FitNextItemWithLabel(overallOpacityLabel);
 		ImGui::SliderFloat(overallOpacityLabel, &def.overallOpacity, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.overall_opacity_hint", "Scales the original texture alpha: 1 = unchanged, 0 = fully transparent. Independent of Coverage."), false);
+		Util::SettingHint(T("feature.stocking_material.overall_opacity_hint", "Scales the final alpha after Transparency: 1 = unchanged, 0 = fully transparent. Independent of Coverage."), false);
 	}
 
 	// ------------------------------------------------------------------ save
