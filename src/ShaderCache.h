@@ -726,6 +726,7 @@ namespace SIE
 			Cloud = 17,  // unused
 			LODLandNoise = 18,
 			MTLandLODBlend = 19,
+			Stocking = 20,  // dedicated stocking lighting path (demo)
 		};
 
 		/** @brief Lighting pass enum of the first technique (None, no flags). */
@@ -753,7 +754,6 @@ namespace SIE
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
 			LandscapeSeams = 1 << 5,
-			StockingMaterial = 1 << 6,  // PROVISIONAL demo bit: selects the stocking shader path
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,

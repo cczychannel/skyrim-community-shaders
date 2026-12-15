@@ -307,15 +307,14 @@ namespace
 
 				const auto technique = pass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
 				auto flags = technique & ~(~0u << 24);
-				// Stockings use the stock lighting technique; feature-specific techniques (envmap,
-				// glowmap, parallax, ...) are dropped so the stocking shader never reads feature
-				// fields the stocking material type does not have.
-				const auto type = SIE::ShaderCache::LightingShaderTechniques::None;
+				// Stockings use their own lighting technique. Unlike a flag bit (bits 6-8 are
+				// cleared when the engine derives the pixel descriptor), the technique field is
+				// preserved by BSLightingShader::GetPixelTechnique and reaches CS_STOCKING_MATERIAL.
+				const auto type = SIE::ShaderCache::LightingShaderTechniques::Stocking;
 
 				flags &= ~(static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) |
 				           static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred) |
 				           static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Specular));
-				flags |= static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::StockingMaterial);
 
 				pass->passEnum = ((static_cast<std::uint32_t>(type) << 24) | flags) + SIE::ShaderCache::LightingTechniqueStart;
 			}
