@@ -20,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 #define I18N_KEY_PREFIX "feature.stocking_material."
 
@@ -338,7 +339,7 @@ namespace
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.alphaDrivenTint,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
-			0.0f, a_definition.tintColorValue, a_definition.emission, a_definition.transparency,
+			a_definition.aoStrength, a_definition.tintColorValue, a_definition.emission, a_definition.transparency,
 			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
@@ -511,6 +512,43 @@ bool StockingMaterial::LoadCustomKnit(StockingDefinition& a_definition) const
 		}
 	}
 
+	// Bake the weave AO mask from the processed normal's concavity into the unused alpha
+	// channel. The negative divergence of tangent-space XY is positive in pits/creases.
+	{
+		std::vector<float> curvature(count, 0.0f);
+		double sumSq = 0.0;
+		auto readNx = [&](std::size_t x, std::size_t y) {
+			const std::uint8_t* r = pixels + y * pitch;
+			return static_cast<float>(r[x * 4 + 0]) / 255.0f * 2.0f - 1.0f;
+		};
+		auto readNy = [&](std::size_t x, std::size_t y) {
+			const std::uint8_t* r = pixels + y * pitch;
+			return static_cast<float>(r[x * 4 + 1]) / 255.0f * 2.0f - 1.0f;
+		};
+		for (std::size_t y = 0; y < height; ++y) {
+			const std::size_t yPrev = (y + height - 1) % height;
+			const std::size_t yNext = (y + 1) % height;
+			for (std::size_t x = 0; x < width; ++x) {
+				const std::size_t xPrev = (x + width - 1) % width;
+				const std::size_t xNext = (x + 1) % width;
+				const float curv = -0.5f * ((readNx(xNext, y) - readNx(xPrev, y)) + (readNy(x, yNext) - readNy(x, yPrev)));
+				curvature[y * width + x] = curv;
+				sumSq += static_cast<double>(curv) * static_cast<double>(curv);
+			}
+		}
+		const double rms = std::sqrt(sumSq / static_cast<double>(count));
+		// Keep some dependence on the processed normal strength, then normalise the shape.
+		const double amplitude = std::clamp(static_cast<double>(a_definition.knitTargetStd) / 0.25, 0.25, 1.5);
+		for (std::size_t y = 0; y < height; ++y) {
+			std::uint8_t* row = pixels + y * pitch;
+			for (std::size_t x = 0; x < width; ++x) {
+				const float curv = curvature[y * width + x];
+				const float ao = rms > 1e-8 ? static_cast<float>(std::clamp(static_cast<double>(curv) / (rms * 1.5) * amplitude, 0.0, 1.0)) : 0.0f;
+				row[x * 4 + 3] = static_cast<std::uint8_t>(ao * 255.0f + 0.5f);
+			}
+		}
+	}
+
 	// Measure the dominant period on the normalised data.
 	a_definition.knitPeriodTexels = EstimateKnitPeriod(pixels, width, height, pitch, 0);
 	a_definition.knitTextureWidth = static_cast<std::uint32_t>(width);
@@ -578,7 +616,7 @@ void StockingMaterial::SetupResources()
 	// A 1x1 neutral normal keeps t125 defined when a definition has no custom weave.
 	knitNeutral.reset();
 	if (auto* device = globals::d3d::device) {
-		const std::uint8_t pixel[4] = { 128, 128, 255, 255 };
+		const std::uint8_t pixel[4] = { 128, 128, 255, 0 };  // alpha = AO mask (0 = no occlusion)
 		D3D11_TEXTURE2D_DESC desc{};
 		desc.Width = 1;
 		desc.Height = 1;
@@ -687,6 +725,7 @@ void StockingMaterial::LoadDefinitions()
 			def.knitCustomPath = config.value("knitCustomPath", def.knitCustomPath);
 			def.knitTargetStd = config.value("knitTargetStd", def.knitTargetStd);
 			def.knitFlipY = config.value("knitFlipY", def.knitFlipY);
+			def.aoStrength = std::clamp(config.value("aoStrength", def.aoStrength), 0.0f, 1.0f);
 			const bool hsb01 = config.value("hsb01", false);
 			def.tintHue = config.value("tintHue", def.tintHue);
 			if (!hsb01) {
@@ -905,6 +944,7 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["knitCustomPath"] = a_definition.knitCustomPath;
 	config["knitTargetStd"] = a_definition.knitTargetStd;
 	config["knitFlipY"] = a_definition.knitFlipY;
+	config["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
 	config["hsb01"] = true;
 	config["tintHue"] = a_definition.tintHue;
 	config["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
@@ -1057,6 +1097,15 @@ void StockingMaterial::DrawSettings()
 		if (ImGui::Checkbox(T("feature.stocking_material.knit_flip_y", "Flip Y (OpenGL normals)"), &def.knitFlipY)) {
 			LoadCustomKnit(def);
 		}
+	}
+
+	// ------------------------------------------------------------------ ao
+	{
+		Util::SectionCard card("##StockingAO", ICON_TI_SUN_LOW, T("feature.stocking_material.ao", "Ambient Occlusion"));
+		const char* aoLabel = T("feature.stocking_material.ao_strength", "AO Strength");
+		Util::FitNextItemWithLabel(aoLabel);
+		ImGui::SliderFloat(aoLabel, &def.aoStrength, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.ao_hint", "Black multiply shadow baked from the processed weave normal: concave areas darken the final image. Follows UV tiling/rotation/flip/target strength and fades out with Weave Normal Strength; independent of Coverage."), false);
 	}
 
 	// ------------------------------------------------------------------ tint

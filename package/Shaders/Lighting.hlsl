@@ -3236,6 +3236,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(CS_STOCKING_MATERIAL)
 	alpha = Stocking::ApplyOpacity(alpha);
+	{
+		const float4 aoColorAlpha = Stocking::ApplyOcclusionOverlay(float4(color.xyz, alpha), uvOriginal);
+		color.xyz = aoColorAlpha.xyz;
+		alpha = aoColorAlpha.w;
+	}
 #		endif
 
 	psout.Diffuse.w = alpha;

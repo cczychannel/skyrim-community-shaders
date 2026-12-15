@@ -16,7 +16,7 @@
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, alpha-driven tint
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: unused, tint colour brightness (HSB value), emission strength, transparency
+//   texel 4: AO strength, tint colour brightness (HSB value), emission strength, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
@@ -236,6 +236,44 @@ namespace Stocking
 	float3 Emission(MaterialProperties a_material)
 	{
 		return a_material.BaseColor * max(Param(4).z, 0.0);
+	}
+
+	/** @brief Baked weave AO mask, sampled with the same tiling/rotation as the weave normal. */
+	float SampleWeaveAo(float2 a_uv)
+	{
+		const float strength = saturate(Param(1).z);  // Weave Normal Strength gates AO too
+		if (strength <= 0.0) {
+			return 0.0;
+		}
+		const float4 params5 = Param(5);
+		const float2 knitUv = a_uv * max(params5.x, 0.01);
+		float rotSin, rotCos;
+		sincos(radians(params5.y), rotSin, rotCos);
+		const float2 rotated = float2(rotCos * knitUv.x - rotSin * knitUv.y, rotSin * knitUv.x + rotCos * knitUv.y);
+		const float2 duv = ddx(rotated);
+		const float2 dvy = ddy(rotated);
+		const float ao = TexStockingKnit.SampleGrad(SampColorSampler, frac(rotated), duv, dvy).w;
+		return saturate(ao * strength);
+	}
+
+	/**
+	 * @brief Applies the AO overlay as a black Multiply layer over the final visible image.
+	 *
+	 * The AO layer has its own alpha t (baked mask × AO Strength). A black Multiply layer at
+	 * opacity t equals (1-t) on both the model and the background seen through alpha, so the
+	 * single alpha-blended output below reproduces it by folding t into the output alpha.
+	 */
+	float4 ApplyOcclusionOverlay(float4 a_colorAlpha, float2 a_uv)
+	{
+		const float aoStrength = saturate(Param(4).x);
+		const float t = saturate(SampleWeaveAo(a_uv) * aoStrength);
+		if (t <= 0.0) {
+			return a_colorAlpha;
+		}
+		const float alpha = saturate(a_colorAlpha.w);
+		const float outAlpha = 1.0 - (1.0 - alpha) * (1.0 - t);
+		const float3 outColor = outAlpha > 1e-5 ? a_colorAlpha.rgb * (1.0 - t) * alpha / outAlpha : 0.0;
+		return float4(outColor, outAlpha);
 	}
 
 	/**
