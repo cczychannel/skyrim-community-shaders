@@ -36,6 +36,7 @@ struct StockingDefinition
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
+	float baseColorMult = 1.0f;
 
 	eastl::unique_ptr<Texture2D> dataTexture;
 };

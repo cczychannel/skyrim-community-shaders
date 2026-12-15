@@ -11,18 +11,19 @@
 // [demo] Stocking material shading. Only compiled for the CS_STOCKING_MATERIAL permutation.
 //
 // Per-material parameters are uploaded through a small data texture owned by the material
-// definition:
-//   texel 0: glossiness, specular mult, anisotropy, fine weight
+// definition (8 x 1 RGBA32F, sampled at the texel centres):
+//   texel 0: glossiness (0..1), specular mult, anisotropy, fine weight
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
-//   texel 2: tint hue (deg), tint saturation, tint coverage, tint value
+//   texel 2: tint hue (deg), tint saturation, tint override, tint value
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
+//   texel 4: base color mult
 Texture2D<float4> TexStockingParams : register(t124);
 
 namespace Stocking
 {
 	float4 Param(int a_index)
 	{
-		return TexStockingParams.SampleLevel(SampColorSampler, float2((a_index + 0.5) / 4.0, 0.5), 0);
+		return TexStockingParams.SampleLevel(SampColorSampler, float2((a_index + 0.5) / 8.0, 0.5), 0);
 	}
 
 	float3 FibreAxis(float3 a_fibre, float3 a_normal, float a_rotSin, float a_rotCos)
@@ -50,6 +51,40 @@ namespace Stocking
 		return D * Vis * F * NdotL;
 	}
 
+	/** @brief Applies the stocking colour model to material.BaseColor (before the lighting composite). */
+	void ApplyBaseColor(inout MaterialProperties a_material)
+	{
+		const float4 params2 = Param(2);
+		const float4 params3 = Param(3);
+
+		// Saturation around the luminance axis (extrapolates above 1).
+		const float luma = dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722));
+		float3 tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
+
+		// Hue: Rodrigues rotation around the grey axis, preserves luminance.
+		const float hueAngle = radians(params2.x);
+		const float3 greyAxis = float3(0.57735027, 0.57735027, 0.57735027);
+		const float hueCos = cos(hueAngle);
+		const float hueSin = sin(hueAngle);
+		tint = tint * hueCos + cross(greyAxis, tint) * hueSin + greyAxis * dot(greyAxis, tint) * (1.0 - hueCos);
+
+		const float coverage = saturate(params2.z);
+		if (coverage > 0.0) {
+			const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+			const float3 target = params2.w * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
+			if (params3.x > 1.5) {
+				tint = lerp(tint, target, coverage);
+			} else {
+				const float baseLuma = saturate(dot(tint, float3(0.2126, 0.7152, 0.0722)) * 2.0);
+				const float structure = lerp(0.35, 1.0, baseLuma);
+				const float gain = lerp(1.0, structure, saturate(params3.y));
+				tint = lerp(tint, target * gain, coverage);
+			}
+		}
+
+		a_material.BaseColor = max(tint, 0.0) * Param(4).x;
+	}
+
 	void DirectLight(out DirectLightingOutput a_output, DirectContext a_context, MaterialProperties a_material, float3x3 a_tbnTr, float2 a_uv)
 	{
 		a_output = (DirectLightingOutput)0;
@@ -61,11 +96,35 @@ namespace Stocking
 
 		const float3 L = normalize(a_context.lightDir);
 		const float3 V = normalize(a_context.viewDir);
-		const float3 N = normalize(a_context.worldNormal);
 
-		const float rotation = radians(params1.y);
-		float3 T = FibreAxis(a_tbnTr[0], N, sin(rotation), cos(rotation));
-		const float3 B = normalize(cross(N, T));
+		// Geometric normal; the normal-mapped normal is mixed in through NormalStrength.
+		float3 N = a_context.vertexNormal;
+		if (dot(N, N) < 1e-8) {
+			N = a_context.worldNormal;
+		}
+		N = normalize(N);
+
+		// Fibre axis: the tangent. A degenerate or parallel tangent is rebuilt from the normal.
+		float3 T = a_tbnTr[0];
+		const float tLen2 = dot(T, T);
+		if (tLen2 > 1e-8) {
+			T *= rsqrt(tLen2);
+		}
+		if (tLen2 < 1e-8 || abs(dot(T, N)) > 0.99) {
+			T = cross(N, abs(N.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0));
+		}
+		T = normalize(T);
+
+		// Base normal map and the geometric normal are independent perturbations.
+		const float normalStrength = saturate(params1.x);
+		const float3 mapped = normalize(lerp(N, a_context.worldNormal, normalStrength));
+		const float3 tilt = mapped - N * dot(mapped, N);
+		const float3 Nspec = normalize(N + tilt);
+
+		float rotSin, rotCos;
+		sincos(radians(params1.y), rotSin, rotCos);
+		const float3 Tspec = FibreAxis(T, Nspec, rotSin, rotCos);
+		const float3 Bspec = normalize(cross(Nspec, Tspec));
 
 		const float glossiness = saturate(params0.x);
 		const float roughness = clamp(1.0 - glossiness, 0.02, 1.0);
@@ -75,23 +134,37 @@ namespace Stocking
 		const float alphaFine = max(roughness * 0.30, 0.02);
 		const float alphaBroad = max(roughness * 1.60, 0.05);
 
-		float3 specular = AnisotropicSpecular(N, T, B, L, V, alphaAlong, alphaFine) * fineWeight +
-		                  AnisotropicSpecular(N, T, B, L, V, alphaAlong, alphaBroad) * (1.0 - fineWeight);
-		specular *= params0.y * a_context.lightColor * a_context.detailedShadow * Color::BRDFScale;
+		const float3 specular = (AnisotropicSpecular(Nspec, Tspec, Bspec, L, V, alphaAlong, alphaFine) * fineWeight +
+		                         AnisotropicSpecular(Nspec, Tspec, Bspec, L, V, alphaAlong, alphaBroad) * (1.0 - fineWeight)) *
+		                        params0.y * 0.3 * Color::PBRLightingCompensation * a_context.lightColor * a_context.detailedShadow;
 
-		float3 baseColor = a_material.BaseColor;
-		const float tintCoverage = saturate(params2.z);
-		if (tintCoverage > 0.0) {
-			const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-			const float3 target = params2.w * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
-			const float luma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
-			const float structure = lerp(0.35, 1.0, saturate(luma * 2.0));
-			const float gain = lerp(1.0, structure, saturate(params3.y));
-			baseColor = lerp(baseColor, target * gain, tintCoverage);
+		// The composite multiplies diffuse by material.BaseColor (already tinted by ApplyBaseColor).
+		const float3 diffuse = saturate(dot(Nspec, L)) * a_context.lightColor * a_context.detailedShadow * Color::BRDFScale;
+
+		a_output.diffuse = diffuse;
+		a_output.specular = 0;
+		a_output.transmission = specular;
+
+		// Tint follow-through: the highlight follows the hue, and Thickness mode darkens the
+		// grazing parts (Beer-Lambert absorption).
+		const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+		const float3 target = params2.w * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
+		const float coverage = saturate(params2.z);
+
+		if (coverage > 0.0 && params3.z > 0.0) {
+			const float3 specTint = lerp(float3(1.0, 1.0, 1.0), max(target, 0.02), saturate(params3.z) * coverage);
+			a_output.transmission *= specTint;
 		}
 
-		a_output.diffuse = LightDisk::DiffuseCosine(dot(N, L), a_context.lightDisk) * baseColor * a_context.lightColor * a_context.detailedShadow * Color::BRDFScale;
-		a_output.specular = specular;
+		if (coverage > 0.0 && params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
+			const float ndv = saturate(dot(Nspec, V));
+			const float path = saturate((1.0 / max(ndv, 0.35) - 1.0) * 0.8) * params3.w;
+			const float3 absorb = -log(max(target, 0.02)) + 0.8;
+			const float3 depth = exp(-absorb * path * 2.0);
+			a_output.diffuse *= depth;
+			a_output.specular *= depth;
+			a_output.transmission *= depth;
+		}
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)

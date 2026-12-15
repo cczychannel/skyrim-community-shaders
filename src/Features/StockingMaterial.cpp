@@ -153,6 +153,7 @@ void StockingMaterial::LoadDefinitions()
 			def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 			def.tintThickness = config.value("tintThickness", def.tintThickness);
+			def.baseColorMult = config.value("baseColorMult", def.baseColorMult);
 
 			for (auto& texture : def.textures) {
 				texture = NormalizeTexturePath(texture);
@@ -186,15 +187,19 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 		return nullptr;
 	}
 
-	const float values[4][4] = {
+	const float values[8][4] = {
 		{ a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight },
 		{ a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading },
 		{ a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.tintValue },
-		{ a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness }
+		{ a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness },
+		{ a_definition.baseColorMult, 0.0f, 0.0f, 0.0f },
+		{ 0.0f, 0.0f, 0.0f, 0.0f },
+		{ 0.0f, 0.0f, 0.0f, 0.0f },
+		{ 0.0f, 0.0f, 0.0f, 0.0f }
 	};
 
 	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = 4;
+	desc.Width = 8;
 	desc.Height = 1;
 	desc.MipLevels = 1;
 	desc.ArraySize = 1;
@@ -205,7 +210,7 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 
 	D3D11_SUBRESOURCE_DATA data{};
 	data.pSysMem = values;
-	data.SysMemPitch = sizeof(float) * 4 * 4;
+	data.SysMemPitch = sizeof(float) * 4 * 8;
 
 	ID3D11Texture2D* texture = nullptr;
 	if (FAILED(device->CreateTexture2D(&desc, &data, &texture))) {

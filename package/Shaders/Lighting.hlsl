@@ -2128,6 +2128,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(CS_STOCKING_MATERIAL)
+	Stocking::ApplyBaseColor(material);
+#	endif
+
 	bool dynamicCubemap = false;
 
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
