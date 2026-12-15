@@ -19,6 +19,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 
 #define I18N_KEY_PREFIX "feature.stocking_material."
 
@@ -279,6 +280,39 @@ namespace
 			0.0f, 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
 		};
+	}
+
+	void CollectScanMaterials(RE::NiAVObject* a_object, StockingMaterial::ScanEntry& a_entry)
+	{
+		if (!a_object) {
+			return;
+		}
+
+		if (auto* geometry = netimmerse_cast<RE::BSGeometry*>(a_object)) {
+			++a_entry.meshCount;
+			if (auto* property = geometry->lightingShaderProp_cast()) {
+				if (auto* base = property->material; base && base->GetType() == RE::BSShaderMaterial::Type::kLighting) {
+					auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(base);
+					if (material->diffuseTexture) {
+						const char* name = material->diffuseTexture->name.c_str();
+						if (name && *name) {
+							const bool seen = std::any_of(a_entry.textures.begin(), a_entry.textures.end(), [name](const std::string& a_existing) {
+								return _stricmp(a_existing.c_str(), name) == 0;
+							});
+							if (!seen) {
+								a_entry.textures.emplace_back(name);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if (auto* node = a_object->AsNode()) {
+			for (const auto& child : node->GetChildren()) {
+				CollectScanMaterials(child.get(), a_entry);
+			}
+		}
 	}
 
 	struct BSStockingShader_SetupGeometry
@@ -668,6 +702,19 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 	if (a_property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
 		return false;
 	}
+	{
+		auto* lightBase = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
+		if (lightBase->diffuseTexture) {
+			const char* name = lightBase->diffuseTexture->name.c_str();
+			if (name && *name) {
+				static std::unordered_set<std::string> seen;
+				const std::string key = NormalizeTexturePath(name);
+				if (seen.size() < 64 && seen.insert(key).second) {
+					logger::info("[StockingMaterial] render tex '{}'", key);
+				}
+			}
+		}
+	}
 	if (IsStockingMaterial(a_property->material)) {
 		return true;
 	}
@@ -691,6 +738,46 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 		logger::info("[StockingMaterial] converted '{}' -> '{}'", def->name, textureName);
 	}
 	return converted;
+}
+
+void StockingMaterial::ScanEquippedGarments()
+{
+	scanEntries.clear();
+	scanStatus.clear();
+
+	auto* player = RE::PlayerCharacter::GetSingleton();
+	auto* root = player ? player->Get3D() : nullptr;
+	auto* rootNode = root ? root->AsNode() : nullptr;
+	if (!rootNode) {
+		scanStatus = "no player 3D";
+		logger::warn("[StockingMaterial] scan: player 3D missing");
+		return;
+	}
+
+	for (const auto& childPtr : rootNode->GetChildren()) {
+		auto* child = childPtr.get();
+		if (!child) {
+			continue;
+		}
+		ScanEntry entry;
+		entry.name = child->name.c_str();
+		CollectScanMaterials(child, entry);
+		if (entry.meshCount == 0 || entry.textures.empty()) {
+			continue;
+		}
+		entry.texture = entry.textures.front();
+		scanEntries.push_back(std::move(entry));
+	}
+
+	logger::info("[StockingMaterial] scan: {} garment subtree(s)", scanEntries.size());
+	for (std::size_t i = 0; i < scanEntries.size(); ++i) {
+		const auto& entry = scanEntries[i];
+		logger::info("[StockingMaterial] scan [{}] '{}' meshes={} texture='{}'", i, entry.name, entry.meshCount, entry.texture);
+		for (const auto& texture : entry.textures) {
+			logger::info("[StockingMaterial] scan     tex '{}'", texture);
+		}
+	}
+	scanStatus = std::format("{} garment(s) scanned", scanEntries.size());
 }
 
 bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) const
@@ -771,6 +858,25 @@ void StockingMaterial::DrawSettings()
 	StockingDefinition& def = definitions[selectedDefinition];
 
 	ImGui::TextDisabled("%s", def.textures.empty() ? "" : def.textures.front().c_str());
+
+	// ------------------------------------------------------------------ diagnosis
+	{
+		Util::SectionCard card("##StockingDiagnose", ICON_TI_SEARCH, T("feature.stocking_material.diagnose", "Diagnose"));
+		if (ImGui::Button(T("feature.stocking_material.scan", "Scan equipped garments"))) {
+			ScanEquippedGarments();
+		}
+		if (!scanStatus.empty()) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("%s", scanStatus.c_str());
+		}
+		Util::SettingHint(T("feature.stocking_material.scan_hint", "Read-only list of equipped garment subtrees and their diffuse textures."), false);
+		for (const auto& entry : scanEntries) {
+			ImGui::BulletText("%s (%u mesh)", entry.name.c_str(), entry.meshCount);
+			for (const auto& texture : entry.textures) {
+				ImGui::TextDisabled("    %s", texture.c_str());
+			}
+		}
+	}
 
 	// ------------------------------------------------------------------ fabric
 	{
@@ -901,7 +1007,8 @@ void StockingMaterial::DrawSettings()
 
 		const char* targetLabel = T("feature.stocking_material.knit_target_std", "Normal Target Strength");
 		Util::FitNextItemWithLabel(targetLabel);
-		if (ImGui::SliderFloat(targetLabel, &def.knitTargetStd, 0.02f, 1.0f, "%.3f")) {
+		ImGui::SliderFloat(targetLabel, &def.knitTargetStd, 0.02f, 1.0f, "%.3f");
+		if (ImGui::IsItemDeactivatedAfterEdit()) {
 			LoadCustomKnit(def);
 		}
 

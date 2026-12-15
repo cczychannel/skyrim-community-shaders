@@ -88,6 +88,8 @@ public:
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
+	/** @brief Read-only: lists the currently equipped garment subtrees and their diffuse textures. */
+	void ScanEquippedGarments();
 	/** @brief Reloads definitions from Data\\StockingMaterials and rebuilds their data textures. */
 	bool ReloadDefinitions();
 
@@ -106,6 +108,16 @@ public:
 	std::string saveStatus;
 	bool saveStatusOk = true;
 	bool customNormalsScanned = false;
+
+	struct ScanEntry
+	{
+		std::string name;
+		std::string texture;
+		std::uint32_t meshCount = 0;
+		std::vector<std::string> textures;
+	};
+	std::vector<ScanEntry> scanEntries;
+	std::string scanStatus;
 
 private:
 	void LoadDefinitions();
