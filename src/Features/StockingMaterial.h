@@ -35,6 +35,7 @@ struct StockingDefinition
 	float knitShading = 0.0f;
 
 	float tintHue = 0.0f;         // HSB hue 0..1 (0 red, 1/3 green, 2/3 blue)
+	float highlightHue = 0.0f;    // separate HSB hue for Highlight Tint (0..1 turns)
 	float tintSaturation = 1.0f;  // HSB saturation 0..1
 	float tintOverride = 0.0f;
 	float tintColorValue = 1.0f;  // HSB brightness (value) of the tint colour, 0..1
@@ -124,6 +125,10 @@ public:
 	// UI state
 	std::string saveStatus;
 	bool saveStatusOk = true;
+	bool previewActive = true;
+	bool previewWindowOpen = true;
+	std::string exportStatus;
+	bool exportStatusOk = true;
 	bool customNormalsScanned = false;
 
 	struct ScanEntry

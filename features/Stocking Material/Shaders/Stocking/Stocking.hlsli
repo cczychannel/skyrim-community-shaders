@@ -13,11 +13,12 @@
 // Per-material parameters are uploaded through a small data texture owned by the material
 // definition (8 x 1 RGBA32F, sampled at the texel centres):
 //   texel 0: glossiness (0..1), specular mult, anisotropy, fine weight
-//   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
+//   texel 1: normal strength, fibre rotation (deg), knit strength, unused (thread shading removed)
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, alpha-driven tint
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
 //   texel 4: AO strength, tint colour brightness (HSB value), emission strength, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
+//   texel 6: highlight hue (0..1 turns), reserved, reserved, reserved
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
 
@@ -112,6 +113,7 @@ namespace Stocking
 		const float4 params3 = Param(3);
 		const float4 params4 = Param(4);
 		const float4 params5 = Param(5);
+		const float4 params6 = Param(6);
 
 		const float3 L = normalize(a_context.lightDir);
 		const float3 V = normalize(a_context.viewDir);
@@ -146,8 +148,6 @@ namespace Stocking
 		// Tiling knit normal: additive relief, a first-order swing of the fibre axis, and
 		// thread-trough shading.
 		const float knit = saturate(params1.z);
-		float knitAzimuth = 0.0;
-		float knitShade = 1.0;
 		if (knit > 0.0) {
 			const float knitScale = max(params5.x, 0.01);
 			const float2 knitUv = a_uv * knitScale;
@@ -164,9 +164,6 @@ namespace Stocking
 			const float3 knitN = raw * 2.0 - 1.0;
 
 			tilt += (side * knitN.x + fibre * knitN.y) * knit;
-			knitAzimuth = knitN.x * knit * 0.15;
-			const float thread = saturate(0.5 + knitN.y * 2.0);
-			knitShade = lerp(1.0, thread, saturate(params1.w));
 		}
 
 		// Sum, renormalise, then rebuild the fibre axis from the combined normal.
@@ -175,12 +172,6 @@ namespace Stocking
 		float rotSin, rotCos;
 		sincos(radians(params1.y), rotSin, rotCos);
 		float3 Tspec = FibreAxis(T, Nspec, rotSin, rotCos);
-		if (knitAzimuth != 0.0) {
-			float asin, acos;
-			sincos(knitAzimuth, asin, acos);
-			const float3 binormal = cross(Nspec, Tspec);
-			Tspec = normalize(Tspec * acos + binormal * asin);
-		}
 		const float3 Bspec = normalize(cross(Nspec, Tspec));
 
 		const float glossiness = saturate(params0.x);
@@ -202,21 +193,20 @@ namespace Stocking
 		a_output.specular = 0;
 		a_output.transmission = specular;
 
-		// Knit micro occlusion on the base and the highlight.
-		a_output.diffuse *= knitShade;
-		a_output.specular *= knitShade;
-		a_output.transmission *= knitShade;
-
 		// Tint follow-through: the highlight follows the hue, and Thickness mode darkens the
 		// grazing parts (Beer-Lambert absorption).
 		const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-		// Same HSB target colour as ApplyBaseColor.
+		// Same HSB target colour as ApplyBaseColor (used by Thickness).
 		const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 
-		// Highlight tint is independent of Coverage and Thickness: the highlight colour is
-		// only controlled by Tint Highlight (and the HSB colour it points at).
+		// Highlight Tint has its own hue; saturation/brightness still come from the main tint
+		// parameters for now.
+		const float3 highlightHueUnit = saturate(abs(frac(params6.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+		const float3 highlightTarget = params4.y * lerp(float3(1.0, 1.0, 1.0), highlightHueUnit, saturate(params2.y));
+
+		// Highlight tint is independent of Coverage and Thickness.
 		if (params3.z > 0.0) {
-			const float3 specTint = lerp(float3(1.0, 1.0, 1.0), max(target, 0.02), saturate(params3.z));
+			const float3 specTint = lerp(float3(1.0, 1.0, 1.0), max(highlightTarget, 0.02), saturate(params3.z));
 			a_output.transmission *= specTint;
 		}
 
