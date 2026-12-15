@@ -1036,9 +1036,9 @@ void StockingMaterial::DrawSettings()
 		if (Util::Button(T("feature.stocking_material.output_textures", "Output Textures"))) {
 			requestTextureExport();
 		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "UI scaffold: the sections below follow the agreed bake/runtime split. Stop Preview closes the preview window and hides the editing sections. Output Textures is the export entry point; the actual baker is a later step."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_hint", "UI scaffold: the sections below follow the agreed bake/runtime split. Stop Preview closes the preview window and hides the bake/preview sections; Runtime Shader stays available. Output Textures is the export entry point; the actual baker is a later step."), false);
 		if (!previewActive) {
-			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — standby. The model keeps the last previewed material."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
+			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — standby. Runtime Shader remains editable; the model keeps the last previewed material."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}
 		drawExportStatus();
 	}
@@ -1165,51 +1165,53 @@ void StockingMaterial::DrawSettings()
 			}
 		}
 
-		// ------------------------------------------------------------------ runtime shader
-		{
-			Util::SectionCard card("##StockingRuntime", ICON_TI_SUN, T("feature.stocking_material.section_runtime", "Runtime Shader"));
-			Util::SettingHint(T("feature.stocking_material.section_runtime_hint", "These values remain in the CS shader at runtime; they are not baked."), false);
-			Util::SettingColumns columns("##StockingRuntimeColumns");
+	}
 
-			const char* glossLabel = T("feature.stocking_material.glossiness", "Glossiness");
-			Util::FitNextItemWithLabel(glossLabel);
-			ImGui::SliderFloat(glossLabel, &def.glossiness, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.glossiness_hint", "Controls the width of the highlight band."));
 
-			const char* specLabel = T("feature.stocking_material.specular_mult", "Specular Multiplier");
-			Util::FitNextItemWithLabel(specLabel);
-			ImGui::SliderFloat(specLabel, &def.specularMult, 0.0f, 20.0f, "%.2f");
+	// ------------------------------------------------------------------ runtime shader
+	{
+		Util::SectionCard card("##StockingRuntime", ICON_TI_SUN, T("feature.stocking_material.section_runtime", "Runtime Shader"));
+		Util::SettingHint(T("feature.stocking_material.section_runtime_hint", "These values remain in the CS shader at runtime; they are not baked."), false);
+		Util::SettingColumns columns("##StockingRuntimeColumns");
 
-			const char* anisoLabel = T("feature.stocking_material.anisotropy", "Anisotropy");
-			Util::FitNextItemWithLabel(anisoLabel);
-			ImGui::SliderFloat(anisoLabel, &def.anisotropy, 0.0f, 1.0f, "%.2f");
+		const char* glossLabel = T("feature.stocking_material.glossiness", "Glossiness");
+		Util::FitNextItemWithLabel(glossLabel);
+		ImGui::SliderFloat(glossLabel, &def.glossiness, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.glossiness_hint", "Controls the width of the highlight band."));
 
-			columns.Next();
+		const char* specLabel = T("feature.stocking_material.specular_mult", "Specular Multiplier");
+		Util::FitNextItemWithLabel(specLabel);
+		ImGui::SliderFloat(specLabel, &def.specularMult, 0.0f, 20.0f, "%.2f");
 
-			const char* fineLabel = T("feature.stocking_material.fine_weight", "Fine Lobe Weight");
-			Util::FitNextItemWithLabel(fineLabel);
-			ImGui::SliderFloat(fineLabel, &def.fineWeight, 0.0f, 1.0f, "%.2f");
+		const char* anisoLabel = T("feature.stocking_material.anisotropy", "Anisotropy");
+		Util::FitNextItemWithLabel(anisoLabel);
+		ImGui::SliderFloat(anisoLabel, &def.anisotropy, 0.0f, 1.0f, "%.2f");
 
-			const char* fiberLabel = T("feature.stocking_material.fiber_rotation", "Fibre Rotation");
-			Util::FitNextItemWithLabel(fiberLabel);
-			ImGui::SliderFloat(fiberLabel, &def.fiberRotation, -180.0f, 180.0f, "%.0f°");
+		columns.Next();
 
-			columns.Next();
+		const char* fineLabel = T("feature.stocking_material.fine_weight", "Fine Lobe Weight");
+		Util::FitNextItemWithLabel(fineLabel);
+		ImGui::SliderFloat(fineLabel, &def.fineWeight, 0.0f, 1.0f, "%.2f");
 
-			const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Tint");
-			Util::FitNextItemWithLabel(specularTintLabel);
-			ImGui::SliderFloat(specularTintLabel, &def.tintSpecularTint, 0.0f, 1.0f, "%.2f");
+		const char* fiberLabel = T("feature.stocking_material.fiber_rotation", "Fibre Rotation");
+		Util::FitNextItemWithLabel(fiberLabel);
+		ImGui::SliderFloat(fiberLabel, &def.fiberRotation, -180.0f, 180.0f, "%.0f°");
 
-			const char* highlightHueLabel = T("feature.stocking_material.highlight_hue", "Highlight Hue");
-			Util::FitNextItemWithLabel(highlightHueLabel);
-			ImGui::SliderFloat(highlightHueLabel, &def.highlightHue, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.highlight_hue_hint", "Separate HSB hue for the highlight tint: 0 = red, 1/3 = green, 2/3 = blue."), false);
+		columns.Next();
 
-			const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
-			Util::FitNextItemWithLabel(thicknessLabel);
-			ImGui::SliderFloat(thicknessLabel, &def.tintThickness, 0.0f, 2.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
-		}
+		const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Tint");
+		Util::FitNextItemWithLabel(specularTintLabel);
+		ImGui::SliderFloat(specularTintLabel, &def.tintSpecularTint, 0.0f, 1.0f, "%.2f");
+
+		const char* highlightHueLabel = T("feature.stocking_material.highlight_hue", "Highlight Hue");
+		Util::FitNextItemWithLabel(highlightHueLabel);
+		ImGui::SliderFloat(highlightHueLabel, &def.highlightHue, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.highlight_hue_hint", "Separate HSB hue for the highlight tint: 0 = red, 1/3 = green, 2/3 = blue."), false);
+
+		const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
+		Util::FitNextItemWithLabel(thicknessLabel);
+		ImGui::SliderFloat(thicknessLabel, &def.tintThickness, 0.0f, 2.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
 	}
 
 	// ------------------------------------------------------------------ save
@@ -1256,8 +1258,9 @@ void StockingMaterial::DrawSettings()
 		}
 	}
 
-	// Live update: only re-upload the small data texture when a slider actually changed something.
-	if (previewActive || !def.dataTexture) {
+	// Runtime Shader stays editable in standby, so refresh the data texture whenever a
+	// visible runtime slider changes (the bake/preview sections are simply hidden).
+	{
 		const auto values = MakeStockingParams(def);
 		if (values != def.dataSnapshot || !def.dataTexture) {
 			def.dataTexture = CreateDataTexture(def);
