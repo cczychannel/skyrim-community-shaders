@@ -340,8 +340,8 @@ namespace
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.alphaDrivenTint,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
 			a_definition.aoStrength, a_definition.tintColorValue, a_definition.emission, a_definition.transparency,
-			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
-			0.0f, 0.0f, 0.0f, 0.0f,
+			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, a_definition.knitHeight ? 1.0f : 0.0f,
+			a_definition.fishnetThreshold, a_definition.fishnetFeather, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
 		};
 	}
@@ -398,6 +398,12 @@ namespace
 							ID3D11ShaderResourceView* knitSrv = knit->srv.get();
 							globals::d3d::context->PSSetShaderResources(125, 1, &knitSrv);
 						}
+
+						const Texture2D* height = def->knitHeight ? def->knitHeight.get() : feature.knitHeightNeutral.get();
+						if (height) {
+							ID3D11ShaderResourceView* heightSrv = height->srv.get();
+							globals::d3d::context->PSSetShaderResources(126, 1, &heightSrv);
+						}
 					}
 				}
 			}
@@ -453,6 +459,7 @@ bool StockingMaterial::LoadCustomKnit(StockingDefinition& a_definition) const
 	if (a_definition.knitCustomPath.empty()) {
 		return false;
 	}
+	a_definition.knitHeight.reset();
 
 	DirectX::ScratchImage source;
 	DirectX::ScratchImage rgba;
@@ -546,6 +553,92 @@ bool StockingMaterial::LoadCustomKnit(StockingDefinition& a_definition) const
 				const float ao = rms > 1e-8 ? static_cast<float>(std::clamp(static_cast<double>(curv) / (rms * 1.5) * amplitude, 0.0, 1.0)) : 0.0f;
 				row[x * 4 + 3] = static_cast<std::uint8_t>(ao * 255.0f + 0.5f);
 			}
+		}
+
+		// Reconstruct a tileable height field for the fishnet fade by integrating the processed
+		// normal slopes (-nx, -ny). Stored in a separate R8 texture (t126).
+		std::vector<float> hx(count, 0.0f);
+		std::vector<float> hy(count, 0.0f);
+		for (std::size_t y = 0; y < height; ++y) {
+			double sum = 0.0;
+			for (std::size_t x = 0; x < width; ++x) {
+				sum += -static_cast<double>(readNx(x, y));
+			}
+			double acc = 0.0;
+			for (std::size_t x = 0; x < width; ++x) {
+				hx[y * width + x] = static_cast<float>(acc - sum * (static_cast<double>(x) / static_cast<double>(width)));
+				acc += -static_cast<double>(readNx(x, y));
+			}
+		}
+		for (std::size_t x = 0; x < width; ++x) {
+			double sum = 0.0;
+			for (std::size_t y = 0; y < height; ++y) {
+				sum += -static_cast<double>(readNy(x, y));
+			}
+			double acc = 0.0;
+			for (std::size_t y = 0; y < height; ++y) {
+				hy[y * width + x] = static_cast<float>(acc - sum * (static_cast<double>(y) / static_cast<double>(height)));
+				acc += -static_cast<double>(readNy(x, y));
+			}
+		}
+		for (std::size_t y = 0; y < height; ++y) {
+			double rowMean = 0.0;
+			for (std::size_t x = 0; x < width; ++x) {
+				rowMean += hx[y * width + x];
+			}
+			rowMean /= static_cast<double>(width);
+			for (std::size_t x = 0; x < width; ++x) {
+				hx[y * width + x] -= static_cast<float>(rowMean);
+			}
+		}
+		for (std::size_t x = 0; x < width; ++x) {
+			double colMean = 0.0;
+			for (std::size_t y = 0; y < height; ++y) {
+				colMean += hy[y * width + x];
+			}
+			colMean /= static_cast<double>(height);
+			for (std::size_t y = 0; y < height; ++y) {
+				hy[y * width + x] -= static_cast<float>(colMean);
+			}
+		}
+		float minHeight = std::numeric_limits<float>::max();
+		float maxHeight = -std::numeric_limits<float>::max();
+		std::vector<float> heightField(count);
+		for (std::size_t i = 0; i < count; ++i) {
+			heightField[i] = hx[i] + hy[i];
+			minHeight = std::min(minHeight, heightField[i]);
+			maxHeight = std::max(maxHeight, heightField[i]);
+		}
+		const float heightRange = maxHeight - minHeight;
+		std::vector<std::uint8_t> heightBytes(count);
+		for (std::size_t i = 0; i < count; ++i) {
+			const float normalized = heightRange > 1e-6f ? (heightField[i] - minHeight) / heightRange : 0.5f;
+			heightBytes[i] = static_cast<std::uint8_t>(std::clamp(normalized, 0.0f, 1.0f) * 255.0f + 0.5f);
+		}
+		D3D11_TEXTURE2D_DESC heightDesc{};
+		heightDesc.Width = static_cast<UINT>(width);
+		heightDesc.Height = static_cast<UINT>(height);
+		heightDesc.MipLevels = 1;
+		heightDesc.ArraySize = 1;
+		heightDesc.Format = DXGI_FORMAT_R8_UNORM;
+		heightDesc.SampleDesc = { 1, 0 };
+		heightDesc.Usage = D3D11_USAGE_IMMUTABLE;
+		heightDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA heightInit{};
+		heightInit.pSysMem = heightBytes.data();
+		heightInit.SysMemPitch = static_cast<UINT>(width);
+		ID3D11Texture2D* heightTexture = nullptr;
+		if (SUCCEEDED(device->CreateTexture2D(&heightDesc, &heightInit, &heightTexture))) {
+			auto wrappedHeight = eastl::make_unique<Texture2D>(heightTexture, "StockingMaterial::KnitHeight");
+			D3D11_SHADER_RESOURCE_VIEW_DESC heightSrv{};
+			heightSrv.Format = heightDesc.Format;
+			heightSrv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			heightSrv.Texture2D.MostDetailedMip = 0;
+			heightSrv.Texture2D.MipLevels = 1;
+			wrappedHeight->CreateSRV(heightSrv);
+			a_definition.knitHeight = std::move(wrappedHeight);
+		} else {
+			logger::warn("[StockingMaterial] custom knit '{}' height texture creation failed", a_definition.knitCustomPath);
 		}
 	}
 
@@ -643,6 +736,35 @@ void StockingMaterial::SetupResources()
 			logger::error("[StockingMaterial] failed to create neutral knit texture");
 		}
 	}
+	knitHeightNeutral.reset();
+	if (auto* device = globals::d3d::device) {
+		const std::uint8_t heightPixel = 0;
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = 1;
+		desc.Height = 1;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R8_UNORM;
+		desc.SampleDesc = { 1, 0 };
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA data{};
+		data.pSysMem = &heightPixel;
+		data.SysMemPitch = 1;
+		ID3D11Texture2D* texture = nullptr;
+		if (SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture))) {
+			auto wrapped = eastl::make_unique<Texture2D>(texture, "StockingMaterial::NeutralHeight");
+			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+			srv.Format = desc.Format;
+			srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srv.Texture2D.MostDetailedMip = 0;
+			srv.Texture2D.MipLevels = 1;
+			wrapped->CreateSRV(srv);
+			knitHeightNeutral = std::move(wrapped);
+		} else {
+			logger::error("[StockingMaterial] failed to create neutral height texture");
+		}
+	}
 	ReloadDefinitions();
 	RefreshCustomNormals();
 }
@@ -726,6 +848,8 @@ void StockingMaterial::LoadDefinitions()
 			def.knitTargetStd = config.value("knitTargetStd", def.knitTargetStd);
 			def.knitFlipY = config.value("knitFlipY", def.knitFlipY);
 			def.aoStrength = std::clamp(config.value("aoStrength", def.aoStrength), 0.0f, 1.0f);
+			def.fishnetThreshold = std::clamp(config.value("fishnetThreshold", def.fishnetThreshold), 0.0f, 1.0f);
+			def.fishnetFeather = std::clamp(config.value("fishnetFeather", def.fishnetFeather), 0.0f, 1.0f);
 			const bool hsb01 = config.value("hsb01", false);
 			def.tintHue = config.value("tintHue", def.tintHue);
 			if (!hsb01) {
@@ -945,6 +1069,8 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["knitTargetStd"] = a_definition.knitTargetStd;
 	config["knitFlipY"] = a_definition.knitFlipY;
 	config["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
+	config["fishnetThreshold"] = std::clamp(a_definition.fishnetThreshold, 0.0f, 1.0f);
+	config["fishnetFeather"] = std::clamp(a_definition.fishnetFeather, 0.0f, 1.0f);
 	config["hsb01"] = true;
 	config["tintHue"] = a_definition.tintHue;
 	config["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
@@ -1106,6 +1232,20 @@ void StockingMaterial::DrawSettings()
 		Util::FitNextItemWithLabel(aoLabel);
 		ImGui::SliderFloat(aoLabel, &def.aoStrength, 0.0f, 1.0f, "%.2f");
 		Util::SettingHint(T("feature.stocking_material.ao_hint", "Black multiply shadow baked from the processed weave normal: concave areas darken the final image. Follows UV tiling/rotation/flip/target strength and fades out with Weave Normal Strength; independent of Coverage."), false);
+	}
+
+	// ------------------------------------------------------------------ fishnet
+	{
+		Util::SectionCard card("##StockingFishnet", ICON_TI_DROPLET, T("feature.stocking_material.fishnet", "Fishnet"));
+		const char* thresholdLabel = T("feature.stocking_material.fishnet_threshold", "Fishnet Threshold");
+		Util::FitNextItemWithLabel(thresholdLabel);
+		ImGui::SliderFloat(thresholdLabel, &def.fishnetThreshold, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.fishnet_threshold_hint", "Sweeps transparency from the bottom of the processed weave-normal height to the top: 0 starts at the lowest points, 1 hides the whole model. Final global alpha multiplier, applied after AO and every other opacity control."), false);
+
+		const char* featherLabel = T("feature.stocking_material.fishnet_feather", "Feather");
+		Util::FitNextItemWithLabel(featherLabel);
+		ImGui::SliderFloat(featherLabel, &def.fishnetFeather, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.fishnet_feather_hint", "Softens the transparency boundary: 0 = hard cut, 1 = softest transition across the remaining height range."), false);
 	}
 
 	// ------------------------------------------------------------------ tint

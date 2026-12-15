@@ -47,6 +47,8 @@ struct StockingDefinition
 	float transparency = 0.0f;     // 0..1 linear opacity multiplier (0 = original, 1 = fully transparent)
 	float overallOpacity = 1.0f;   // overall alpha multiplier, 0..1 (1 = original)
 	float aoStrength = 0.0f;       // final black multiply AO overlay strength, 0..1
+	float fishnetThreshold = 0.0f; // 0..1: final alpha sweep through weave-normal height
+	float fishnetFeather = 0.0f;   // 0..1: softness of the fishnet transparency edge
 
 	// knit / weave normal
 	float knitScale = 0.2f;
@@ -57,6 +59,7 @@ struct StockingDefinition
 
 	std::string sourceFile;  // JSON file this definition was loaded from
 	eastl::unique_ptr<Texture2D> knitCustom;
+	eastl::unique_ptr<Texture2D> knitHeight;  // R8: reconstructed weave height for fishnet
 	float knitPeriodTexels = 0.0f;
 	std::uint32_t knitTextureWidth = 0;
 
@@ -114,6 +117,7 @@ public:
 
 	// knit textures shared by definitions
 	eastl::unique_ptr<Texture2D> knitNeutral;  // 1x1 neutral normal fallback when a definition has no custom weave
+	eastl::unique_ptr<Texture2D> knitHeightNeutral;  // 1x1 neutral height (fishnet requires a custom weave)
 	std::vector<std::string> customNormals;  // file names in Data\Shaders\Stocking\Custom
 
 	struct Settings

@@ -20,6 +20,7 @@
 //   texel 5: knit scale, knit rotation (deg), overall opacity
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
+Texture2D<float4> TexStockingHeight : register(t126);
 
 namespace Stocking
 {
@@ -274,6 +275,44 @@ namespace Stocking
 		const float outAlpha = 1.0 - (1.0 - alpha) * (1.0 - t);
 		const float3 outColor = outAlpha > 1e-5 ? a_colorAlpha.rgb * (1.0 - t) * alpha / outAlpha : 0.0;
 		return float4(outColor, outAlpha);
+	}
+
+	/** @brief Reconstructed weave height (0..1), sampled with the same tiling/rotation as the weave normal. */
+	float SampleWeaveHeight(float2 a_uv)
+	{
+		const float4 params5 = Param(5);
+		const float2 knitUv = a_uv * max(params5.x, 0.01);
+		float rotSin, rotCos;
+		sincos(radians(params5.y), rotSin, rotCos);
+		const float2 rotated = float2(rotCos * knitUv.x - rotSin * knitUv.y, rotSin * knitUv.x + rotCos * knitUv.y);
+		const float2 duv = ddx(rotated);
+		const float2 dvy = ddy(rotated);
+		return TexStockingHeight.SampleGrad(SampColorSampler, frac(rotated), duv, dvy).r;
+	}
+
+	/**
+	 * @brief Final global fishnet transparency: sweeps the weave-height threshold from bottom to top.
+	 *
+	 * threshold=0 starts at the lowest height points, threshold=1 makes the whole model disappear.
+	 * Feather widens the transparent -> opaque transition (0 = hard cut, 1 = soft across the
+	 * remaining height range). Applied after AO and every other alpha control; it can only make
+	 * the model more transparent, never more opaque. Requires a custom weave normal.
+	 */
+	float ApplyFishnetAlpha(float a_alpha, float2 a_uv)
+	{
+		if (Param(5).w <= 0.5) {
+			return a_alpha;
+		}
+		const float height = SampleWeaveHeight(a_uv);
+		const float threshold = saturate(Param(6).x);
+		const float feather = saturate(Param(6).y);
+		if (threshold >= 1.0) {
+			return 0.0;
+		}
+		const float upper = min(threshold + feather, 1.0);
+		float keep = smoothstep(threshold, max(upper, threshold + 1e-5), height);
+		keep = lerp(1.0, keep, saturate(Param(1).z));  // fade out with Weave Normal Strength
+		return saturate(a_alpha * keep);
 	}
 
 	/**
