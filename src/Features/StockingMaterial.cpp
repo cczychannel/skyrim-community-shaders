@@ -227,6 +227,60 @@ namespace
 		return bestScore > 0.25 ? bestLag : 0.0f;
 	}
 
+	/**
+	 * @brief Per-material setup for stocking materials, replacing the vanilla implementation.
+	 *
+	 * Vanilla SetupMaterial casts the material by its NIF feature (envmap, parallax, ...) and reads
+	 * fields of that feature's concrete material class. The stocking material is a plain
+	 * BSLightingShaderMaterialBase subclass and its pass uses the stock lighting technique, so
+	 * only the base inputs are set here.
+	 */
+	void SetupStockingMaterialConstants(RE::BSLightingShader* a_shader, const RE::BSLightingShaderMaterialBase* a_material)
+	{
+		auto* shadowState = globals::game::shadowState;
+		auto* smState = globals::game::smState;
+		const auto& lightingPSConstants = ShaderConstants::LightingPS::Get();
+
+		RE::BSGraphics::Renderer::PrepareVSConstantGroup(RE::BSGraphics::ConstantGroupLevel::PerMaterial);
+		RE::BSGraphics::Renderer::PreparePSConstantGroup(RE::BSGraphics::ConstantGroupLevel::PerMaterial);
+
+		if (a_material->diffuseTexture) {
+			shadowState->SetPSTexture(0, a_material->diffuseTexture->rendererTexture);
+			shadowState->SetPSTextureAddressMode(0, static_cast<RE::BSGraphics::TextureAddressMode>(a_material->textureClampMode));
+			shadowState->SetPSTextureFilterMode(0, RE::BSGraphics::TextureFilterMode::kAnisotropic);
+		}
+		if (a_material->normalTexture) {
+			shadowState->SetPSTexture(1, a_material->normalTexture->rendererTexture);
+			shadowState->SetPSTextureAddressMode(1, static_cast<RE::BSGraphics::TextureAddressMode>(a_material->textureClampMode));
+			shadowState->SetPSTextureFilterMode(1, RE::BSGraphics::TextureFilterMode::kAnisotropic);
+		}
+
+		{
+			const std::uint32_t bufferIndex = smState->textureTransformCurrentBuffer;
+			const std::array<float, 4> texCoordOffsetScale{
+				a_material->texCoordOffset[bufferIndex].x,
+				a_material->texCoordOffset[bufferIndex].y,
+				a_material->texCoordScale[bufferIndex].x,
+				a_material->texCoordScale[bufferIndex].y
+			};
+			shadowState->SetVSConstant(texCoordOffsetScale, RE::BSGraphics::ConstantGroupLevel::PerMaterial, 11);
+		}
+
+		const auto lightingFlags = a_shader->currentRawTechnique & ~(~0u << 24);
+		if (lightingFlags & static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::CharacterLight)) {
+			std::array<float, 4> characterLightParams{};
+			if (smState->characterLightEnabled) {
+				std::copy_n(smState->characterLightParams, 4, characterLightParams.data());
+			}
+			shadowState->SetPSConstant(characterLightParams, RE::BSGraphics::ConstantGroupLevel::PerMaterial, lightingPSConstants.CharacterLightParams);
+		}
+
+		RE::BSGraphics::Renderer::FlushVSConstantGroup(RE::BSGraphics::ConstantGroupLevel::PerMaterial);
+		RE::BSGraphics::Renderer::FlushPSConstantGroup(RE::BSGraphics::ConstantGroupLevel::PerMaterial);
+		RE::BSGraphics::Renderer::ApplyVSConstantGroup(RE::BSGraphics::ConstantGroupLevel::PerMaterial);
+		RE::BSGraphics::Renderer::ApplyPSConstantGroup(RE::BSGraphics::ConstantGroupLevel::PerMaterial);
+	}
+
 	struct BSStockingProperty_GetRenderPasses
 	{
 		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty* a_property, RE::BSGeometry* a_geometry, std::uint32_t a_renderFlags, RE::BSShaderAccumulator* a_accumulator)
@@ -253,7 +307,10 @@ namespace
 
 				const auto technique = pass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
 				auto flags = technique & ~(~0u << 24);
-				const auto type = SIE::ShaderCache::GetLightingPassTechnique(pass->passEnum);
+				// Stockings use the stock lighting technique; feature-specific techniques (envmap,
+				// glowmap, parallax, ...) are dropped so the stocking shader never reads feature
+				// fields the stocking material type does not have.
+				const auto type = SIE::ShaderCache::LightingShaderTechniques::None;
 
 				flags &= ~(static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) |
 				           static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred) |
@@ -345,6 +402,18 @@ namespace
 				}
 			}
 			func(a_shader, a_pass, a_renderFlags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+	struct BSStockingShader_SetupMaterial
+	{
+		static void thunk(RE::BSLightingShader* a_shader, RE::BSLightingShaderMaterialBase const* a_material)
+		{
+			if (a_material && IsStockingMaterial(a_material)) {
+				SetupStockingMaterialConstants(a_shader, a_material);
+				return;
+			}
+			func(a_shader, a_material);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -532,6 +601,7 @@ void StockingMaterial::PostPostLoad()
 {
 	stl::write_vfunc<0x2A, BSStockingProperty_GetRenderPasses>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x6, BSStockingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
+	stl::write_vfunc<0x4, BSStockingShader_SetupMaterial>(RE::VTABLE_BSLightingShader[0]);
 	logger::info("[StockingMaterial] hooks installed");
 }
 
