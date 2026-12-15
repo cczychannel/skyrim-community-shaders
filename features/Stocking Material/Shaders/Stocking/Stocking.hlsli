@@ -16,8 +16,8 @@
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, unused
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: unused, tint colour brightness (HSB value), emission strength, unused
-//   texel 5: knit scale, knit rotation (deg)
+//   texel 4: unused, tint colour brightness (HSB value), emission strength, opacity contrast
+//   texel 5: knit scale, knit rotation (deg), overall opacity
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
 
@@ -229,6 +229,23 @@ namespace Stocking
 	float3 Emission(MaterialProperties a_material)
 	{
 		return a_material.BaseColor * max(Param(4).z, 0.0);
+	}
+
+	/**
+	 * @brief Applies the two opacity sliders to the final texture alpha.
+	 *
+	 * Opacity Contrast stretches the original texture alpha around 0.5 (fully transparent stays 0,
+	 * fully opaque stays 1), so mid alpha values become more/less transparent; it has no effect on
+	 * a fully opaque texture. Overall Opacity then scales the result (1 = unchanged, 0 = invisible).
+	 * Both are independent of Coverage and only touch the output alpha, never the RGB colour.
+	 */
+	float ApplyOpacity(float a_alpha)
+	{
+		const float contrast = saturate(Param(4).w);
+		const float overall = saturate(Param(5).z);
+		const float original = saturate(a_alpha);
+		const float contrasted = lerp(original, smoothstep(0.0, 1.0, original), contrast);
+		return saturate(contrasted * overall);
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)

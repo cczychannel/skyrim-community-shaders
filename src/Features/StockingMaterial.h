@@ -43,6 +43,8 @@ struct StockingDefinition
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
 	float emission = 0.0f;         // self-illumination strength
+	float opacityContrast = 0.0f;  // alpha contrast around the original texture alpha, 0..1
+	float overallOpacity = 1.0f;   // overall alpha multiplier, 0..1 (1 = original)
 
 	// knit / weave normal
 	float knitScale = 0.2f;
