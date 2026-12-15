@@ -7,6 +7,7 @@
 #include "State.h"
 #include "Stocking/BSLightingShaderMaterialStocking.h"
 #include "Utils/UI.h"
+#include "Utils/DebugSection.h"
 
 #include <DirectXTex.h>
 
@@ -21,6 +22,10 @@
 #include <stdexcept>
 
 #define I18N_KEY_PREFIX "feature.stocking_material."
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	StockingMaterial::Settings,
+	selectedDefinition)
 
 namespace
 {
@@ -631,6 +636,27 @@ void StockingMaterial::PostPostLoad()
 	logger::info("[StockingMaterial] hooks installed");
 }
 
+void StockingMaterial::LoadSettings(json& o_json)
+{
+	settings = o_json;
+	if (!definitions.empty()) {
+		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+	}
+}
+
+void StockingMaterial::SaveSettings(json& o_json)
+{
+	if (!definitions.empty()) {
+		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+	}
+	o_json = settings;
+}
+
+void StockingMaterial::RestoreDefaultSettings()
+{
+	settings = {};
+}
+
 void StockingMaterial::LoadDefinitions()
 {
 	definitions.clear();
@@ -927,7 +953,7 @@ void StockingMaterial::DrawSettings()
 	Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.definitions", "Material Definitions"));
 
 	ImGui::TextWrapped("%s", status.c_str());
-	if (ImGui::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
+	if (Util::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
 		ReloadDefinitions();
 	}
 	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads Data\\StockingMaterials\\*.json. Each definition matches one or more diffuse texture paths."), false);
@@ -939,34 +965,15 @@ void StockingMaterial::DrawSettings()
 
 	for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
 		ImGui::PushID(i);
-		if (Util::TableRowSelectable(definitions[i].name.c_str(), selectedDefinition == i, 0)) {
-			selectedDefinition = i;
+		if (Util::TableRowSelectable(definitions[i].name.c_str(), settings.selectedDefinition == i, 0)) {
+			settings.selectedDefinition = i;
 		}
 		ImGui::PopID();
 	}
-	selectedDefinition = std::clamp(selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
-	StockingDefinition& def = definitions[selectedDefinition];
+	settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+	StockingDefinition& def = definitions[settings.selectedDefinition];
 
 	ImGui::TextDisabled("%s", def.textures.empty() ? "" : def.textures.front().c_str());
-
-	// ------------------------------------------------------------------ diagnosis
-	{
-		Util::SectionCard card("##StockingDiagnose", ICON_TI_SEARCH, T("feature.stocking_material.diagnose", "Diagnose"));
-		if (ImGui::Button(T("feature.stocking_material.scan", "Scan equipped garments"))) {
-			ScanEquippedGarments();
-		}
-		if (!scanStatus.empty()) {
-			ImGui::SameLine();
-			ImGui::TextDisabled("%s", scanStatus.c_str());
-		}
-		Util::SettingHint(T("feature.stocking_material.scan_hint", "Read-only list of equipped garment subtrees and their diffuse textures."), false);
-		for (const auto& entry : scanEntries) {
-			ImGui::BulletText("%s (%u mesh)", entry.name.c_str(), entry.meshCount);
-			for (const auto& texture : entry.textures) {
-				ImGui::TextDisabled("    %s", texture.c_str());
-			}
-		}
-	}
 
 	// ------------------------------------------------------------------ fabric
 	{
@@ -1049,7 +1056,7 @@ void StockingMaterial::DrawSettings()
 				}
 				ImGui::EndCombo();
 			}
-			if (ImGui::Button(T("feature.stocking_material.knit_rescan", "Rescan folder"))) {
+			if (Util::Button(T("feature.stocking_material.knit_rescan", "Rescan folder"))) {
 				RefreshCustomNormals();
 			}
 		}
@@ -1081,7 +1088,7 @@ void StockingMaterial::DrawSettings()
 			Util::FitNextItemWithLabel(ribLabel);
 			ImGui::SliderFloat(ribLabel, &def.knitRibWidthMm, 1.0f, 100.0f, "%.1f mm");
 
-			if (ImGui::Button(T("feature.stocking_material.knit_from_rib", "Set repeat from rib width"))) {
+			if (Util::Button(T("feature.stocking_material.knit_from_rib", "Set repeat from rib width"))) {
 				if (def.knitPeriodTexels > 0.0f && def.knitTextureWidth > 0) {
 					const float repeatMm = def.knitRibWidthMm * static_cast<float>(def.knitTextureWidth) / def.knitPeriodTexels;
 					def.knitRepeatMm = std::clamp(repeatMm, 5.0f, 5000.0f);
@@ -1158,7 +1165,7 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ save
 	{
 		Util::SectionCard card("##StockingSave", ICON_TI_DEVICE_FLOPPY, T("feature.stocking_material.save", "Save"));
-		if (ImGui::Button(T("feature.stocking_material.save_button", "Save definition"))) {
+		if (Util::Button(T("feature.stocking_material.save_button", "Save definition"))) {
 			const bool ok = SaveDefinition(def);
 			saveStatus = ok ? std::format("saved {}", std::filesystem::path(def.sourceFile).filename().string()) : "save FAILED";
 			saveStatusOk = ok;
@@ -1174,5 +1181,27 @@ void StockingMaterial::DrawSettings()
 	if (values != def.dataSnapshot || !def.dataTexture) {
 		def.dataTexture = CreateDataTexture(def);
 		def.dataSnapshot = values;
+	}
+}
+
+void StockingMaterial::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section) {
+		return;
+	}
+	if (Util::Button(T(TKEY("scan"), "Scan equipped garments"))) {
+		ScanEquippedGarments();
+	}
+	if (!scanStatus.empty()) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("%s", scanStatus.c_str());
+	}
+	section.Hint(T(TKEY("scan_hint"), "Read-only list of equipped garment subtrees and their diffuse textures."));
+	for (const auto& entry : scanEntries) {
+		ImGui::BulletText(T(TKEY("scan_mesh"), "%s (%u mesh)"), entry.name.c_str(), entry.meshCount);
+		for (const auto& texture : entry.textures) {
+			ImGui::TextDisabled("    %s", texture.c_str());
+		}
 	}
 }

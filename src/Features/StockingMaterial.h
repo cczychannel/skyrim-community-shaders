@@ -88,6 +88,11 @@ public:
 	void SetupResources() override;
 	void PostPostLoad() override;
 	void DrawSettings() override;
+	void LoadSettings(json& o_json) override;
+	void SaveSettings(json& o_json) override;
+	void RestoreDefaultSettings() override;
+	bool HasDebugSection() const override { return true; }
+	void DrawDebugSection() override;
 
 	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
@@ -112,8 +117,12 @@ public:
 	eastl::unique_ptr<Texture2D> knitCoarse;
 	std::vector<std::string> customNormals;  // file names in Data\Shaders\Stocking\Custom
 
+	struct Settings
+	{
+		int selectedDefinition = 0;
+	} settings;
+
 	// UI state
-	int selectedDefinition = 0;
 	std::string saveStatus;
 	bool saveStatusOk = true;
 	bool customNormalsScanned = false;
