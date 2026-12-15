@@ -3241,7 +3241,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		color.xyz = aoColorAlpha.xyz;
 		alpha = aoColorAlpha.w;
 	}
-	alpha = Stocking::ApplyFishnetAlpha(alpha, uvOriginal);
 #		endif
 
 	psout.Diffuse.w = alpha;
