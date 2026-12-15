@@ -702,25 +702,30 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 	if (a_property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
 		return false;
 	}
-	{
-		auto* lightBase = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
-		if (lightBase->diffuseTexture) {
-			const char* name = lightBase->diffuseTexture->name.c_str();
-			if (name && *name) {
-				static std::unordered_set<std::string> seen;
+
+	auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
+
+	// Read-only diagnostic: log each lighting diffuse texture once (high cap so world textures cannot hide the character).
+	if (base->diffuseTexture) {
+		const char* name = base->diffuseTexture->name.c_str();
+		if (name && *name) {
+			static std::unordered_set<const char*> seen;
+			if (seen.size() < 4096 && seen.insert(name).second) {
 				const std::string key = NormalizeTexturePath(name);
-				if (seen.size() < 64 && seen.insert(key).second) {
-					logger::info("[StockingMaterial] render tex '{}'", key);
-				}
+				logger::info("[StockingMaterial] render tex '{}' feature={} match={}", key,
+					static_cast<int>(base->GetFeature()), FindDefinition(base) != nullptr);
 			}
 		}
 	}
+
 	if (IsStockingMaterial(a_property->material)) {
 		return true;
 	}
 
-	auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
-	if (base->GetFeature() != RE::BSShaderMaterial::Feature::kDefault) {
+	// Material types with a dedicated shading path are never converted.
+	const auto feature = base->GetFeature();
+	if (feature == RE::BSShaderMaterial::Feature::kEye || feature == RE::BSShaderMaterial::Feature::kFaceGen ||
+		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
 		return false;
 	}
 	const auto* def = FindDefinition(base);
@@ -735,7 +740,9 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 
 	const bool converted = IsStockingMaterial(a_property->material);
 	if (converted) {
-		logger::info("[StockingMaterial] converted '{}' -> '{}'", def->name, textureName);
+		logger::info("[StockingMaterial] converted '{}' -> '{}' (feature was {})", def->name, textureName, static_cast<int>(feature));
+	} else {
+		logger::warn("[StockingMaterial] matched '{}' but conversion failed (feature {})", textureName, static_cast<int>(feature));
 	}
 	return converted;
 }
