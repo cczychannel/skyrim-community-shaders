@@ -726,7 +726,6 @@ namespace SIE
 			Cloud = 17,  // unused
 			LODLandNoise = 18,
 			MTLandLODBlend = 19,
-			Stocking = 20,  // dedicated stocking lighting path (demo)
 		};
 
 		/** @brief Lighting pass enum of the first technique (None, no flags). */
@@ -754,6 +753,9 @@ namespace SIE
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
 			LandscapeSeams = 1 << 5,
+			// The engine clears bits 6-8 when it derives vertex/pixel descriptors, so CS re-injects
+			// this flag at BeginTechnique for stocking passes (see Hooks::BSShader_BeginTechnique).
+			StockingMaterial = 1 << 6,
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,

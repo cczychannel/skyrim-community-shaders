@@ -19,7 +19,6 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
-#include <unordered_set>
 
 #define I18N_KEY_PREFIX "feature.stocking_material."
 
@@ -63,6 +62,9 @@ namespace
 	}
 
 	const std::filesystem::path kKnitCustomFolder = std::filesystem::path(L"Data") / L"Shaders" / L"Stocking" / L"Custom";
+
+	// Set while the current render pass (same thread) draws the stocking material.
+	thread_local bool g_stockingRenderPass = false;
 
 	// Normal maps are frequently BC-compressed, sRGB or BGRA, so pick a conversion path per source.
 	HRESULT CopyKnitPixelsToRgba8(const DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
@@ -307,10 +309,10 @@ namespace
 
 				const auto technique = pass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
 				auto flags = technique & ~(~0u << 24);
-				// Stockings use their own lighting technique. Unlike a flag bit (bits 6-8 are
-				// cleared when the engine derives the pixel descriptor), the technique field is
-				// preserved by BSLightingShader::GetPixelTechnique and reaches CS_STOCKING_MATERIAL.
-				const auto type = SIE::ShaderCache::LightingShaderTechniques::Stocking;
+				// The engine drops unknown lighting techniques, and it derives the vertex/pixel
+				// descriptors without bits 6-8. Keep the stock technique here; CS injects the
+				// stocking flag into the descriptors right before the shader lookup.
+				const auto type = SIE::ShaderCache::LightingShaderTechniques::None;
 
 				flags &= ~(static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) |
 				           static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred) |
@@ -416,6 +418,31 @@ namespace
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+}
+
+void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
+{
+	g_stockingRenderPass = false;
+	if (!a_pass || !a_pass->shader || !a_pass->shaderProperty) {
+		return;
+	}
+	if (a_pass->shader->shaderType.get() != RE::BSShader::Type::Lighting) {
+		return;
+	}
+	auto* property = static_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
+	if (property->material && IsStockingMaterial(property->material)) {
+		g_stockingRenderPass = true;
+	}
+}
+
+void StockingMaterial::EndRenderPass()
+{
+	g_stockingRenderPass = false;
+}
+
+bool StockingMaterial::IsStockingRenderPassActive()
+{
+	return g_stockingRenderPass;
 }
 
 eastl::unique_ptr<Texture2D> StockingMaterial::LoadKnitNormalFile(const char* a_path) const
@@ -773,19 +800,6 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 	}
 
 	auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
-
-	// Read-only diagnostic: log each lighting diffuse texture once (high cap so world textures cannot hide the character).
-	if (base->diffuseTexture) {
-		const char* name = base->diffuseTexture->name.c_str();
-		if (name && *name) {
-			static std::unordered_set<const char*> seen;
-			if (seen.size() < 4096 && seen.insert(name).second) {
-				const std::string key = NormalizeTexturePath(name);
-				logger::info("[StockingMaterial] render tex '{}' feature={} match={}", key,
-					static_cast<int>(base->GetFeature()), FindDefinition(base) != nullptr);
-			}
-		}
-	}
 
 	if (IsStockingMaterial(a_property->material)) {
 		return true;

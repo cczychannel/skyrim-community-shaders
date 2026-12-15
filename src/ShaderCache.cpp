@@ -203,7 +203,7 @@ namespace SIE
 				defines[lastIndex++] = { "LANDSCAPE_SEAMS", nullptr };
 			}
 
-			if (ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::Stocking) {
+			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::StockingMaterial)) != 0) {
 				defines[lastIndex++] = { "CS_STOCKING_MATERIAL", nullptr };
 			}
 

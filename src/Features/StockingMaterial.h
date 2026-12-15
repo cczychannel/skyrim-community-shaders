@@ -9,6 +9,11 @@
 #include "Buffer.h"
 #include "Feature.h"
 
+namespace RE
+{
+	class BSRenderPass;
+}
+
 /**
  * @brief One fabric material definition, loaded from Data\StockingMaterials\*.json.
  *
@@ -92,6 +97,10 @@ public:
 	void ScanEquippedGarments();
 	/** @brief Reloads definitions from Data\\StockingMaterials and rebuilds their data textures. */
 	bool ReloadDefinitions();
+	/** @brief Per-draw (render thread) state: whether the current render pass uses the stocking material. */
+	static void BeginRenderPass(const RE::BSRenderPass* a_pass);
+	static void EndRenderPass();
+	static bool IsStockingRenderPassActive();
 
 	std::vector<StockingDefinition> definitions;
 	std::unordered_map<std::string, std::size_t> byTexture;

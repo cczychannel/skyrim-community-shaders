@@ -34,6 +34,7 @@
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
+#include "Features/StockingMaterial.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/WindFeature.h"
@@ -178,6 +179,14 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 {
 	auto state = globals::state;
 	auto shaderCache = globals::shaderCache;
+
+	// Stocking: the engine drops bits 6-8 when it derives vertex/pixel descriptors. Re-inject
+	// the stocking flag for the current draw so the shader lookup picks the stocking permutation.
+	if (shader->shaderType.get() == RE::BSShader::Type::Lighting && globals::features::stockingMaterial.IsStockingRenderPassActive()) {
+		constexpr auto stockingFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::StockingMaterial);
+		vertexDescriptor |= stockingFlag;
+		pixelDescriptor |= stockingFlag;
+	}
 
 	// Landscape Seams: draw the vanilla terrain permutation while the seams one is compiling or failed.
 	constexpr auto landscapeSeamsFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
@@ -820,9 +829,14 @@ namespace Hooks
 	{
 		static void thunk(RE::BSRenderPass* pass, uint32_t technique, bool alphaTest, uint32_t renderFlags)
 		{
-			if (globals::shaderCache->IsEnabled() && Feature::ShouldSkipRenderPassForFeatures(pass))
+			auto& stockingMaterial = globals::features::stockingMaterial;
+			stockingMaterial.BeginRenderPass(pass);
+			if (globals::shaderCache->IsEnabled() && Feature::ShouldSkipRenderPassForFeatures(pass)) {
+				stockingMaterial.EndRenderPass();
 				return;
+			}
 			func(pass, technique, alphaTest, renderFlags);
+			stockingMaterial.EndRenderPass();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
