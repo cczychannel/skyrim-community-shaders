@@ -23,6 +23,7 @@ struct RainRefraction;
 struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
 struct Skylighting;
+struct StockingMaterial;
 struct TerrainVariation;
 struct SkySync;
 struct SubsurfaceScattering;
@@ -149,6 +150,7 @@ namespace globals
 		extern CSEditor csEditor;
 		extern ExponentialHeightFog exponentialHeightFog;
 		extern TruePBR truePBR;
+		extern StockingMaterial stockingMaterial;
 		extern Skin skin;
 		extern SceneManager sceneManager;
 		extern PostProcessing postProcessing;

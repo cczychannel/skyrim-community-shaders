@@ -1,0 +1,82 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "Buffer.h"
+#include "Feature.h"
+
+/**
+ * @brief One fabric material definition, loaded from Data\StockingMaterials\*.json.
+ *
+ * A definition is matched to a mesh material by the diffuse texture path and carries the
+ * appearance parameters that are uploaded as the material's data texture.
+ */
+struct StockingDefinition
+{
+	std::string name;
+	std::vector<std::string> textures;  // normalized lowercase diffuse texture paths
+
+	float glossiness = 0.85f;
+	float specularMult = 1.0f;
+	float anisotropy = 0.85f;
+	float fineWeight = 0.25f;
+	float normalStrength = 1.0f;
+	float fiberRotation = 0.0f;
+	float knitStrength = 0.0f;
+	float knitShading = 0.0f;
+
+	float tintHue = 0.0f;
+	float tintSaturation = 1.0f;
+	float tintOverride = 0.0f;
+	float tintValue = 1.0f;
+	float tintMode = 0.0f;
+	float tintKeepShading = 1.0f;
+	float tintSpecularTint = 0.25f;
+	float tintThickness = 1.0f;
+
+	eastl::unique_ptr<Texture2D> dataTexture;
+};
+
+/**
+ * @brief Proof-of-concept host for the stocking material type.
+ *
+ * It loads material definitions and turns matching native lighting materials into
+ * BSLightingShaderMaterialStocking, which selects its own lighting shader permutation.
+ */
+struct StockingMaterial final : Feature
+{
+public:
+	std::string GetName() override { return "Stocking Material"; }
+	std::string GetDisplayName() override { return T("feature.stocking_material.name", "Stocking Material"); }
+	std::string GetShortName() override { return "StockingMaterial"; }
+	std::string_view GetCategory() const override { return FeatureCategories::kMaterials; }
+	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
+	{
+		return { T("feature.stocking_material.description", "A fabric material type parallel to the native lighting materials, with anisotropic highlights driven by per-material definitions."),
+			{ T("feature.stocking_material.key_feature_1", "Material definitions in Data\\StockingMaterials"),
+				T("feature.stocking_material.key_feature_2", "Anisotropic fabric highlight"),
+				T("feature.stocking_material.key_feature_3", "No mesh selection or per-draw masking") } };
+	}
+
+	void SetupResources() override;
+	void PostPostLoad() override;
+	void DrawSettings() override;
+
+	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
+	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Turns a matching native lighting material into the stocking material type. */
+	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
+
+	std::vector<StockingDefinition> definitions;
+	std::unordered_map<std::string, std::size_t> byTexture;
+	std::string status;
+	bool loadedDefinitions = false;
+
+private:
+	void LoadDefinitions();
+	void RebuildDataTextures();
+	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
+};

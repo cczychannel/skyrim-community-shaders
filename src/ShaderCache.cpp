@@ -203,6 +203,10 @@ namespace SIE
 				defines[lastIndex++] = { "LANDSCAPE_SEAMS", nullptr };
 			}
 
+			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::StockingMaterial)) != 0) {
+				defines[lastIndex++] = { "CS_STOCKING_MATERIAL", nullptr };
+			}
+
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded && feature->HasShaderDefine(RE::BSShader::Type::Lighting)) {
 					defines[lastIndex++] = { feature->GetShaderDefineName().data(), nullptr };

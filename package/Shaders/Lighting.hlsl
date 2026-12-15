@@ -913,6 +913,10 @@ bool UseSkylightingShadowVisibility()
 #		include "Hair/Hair.hlsli"
 #	endif
 
+#	if defined(CS_STOCKING_MATERIAL)
+#		include "Stocking/Stocking.hlsli"
+#	endif
+
 #	if defined(LANDSCAPE)
 #		include "Common/LightingLandscape.hlsli"
 #	endif

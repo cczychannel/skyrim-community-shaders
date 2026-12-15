@@ -753,6 +753,7 @@ namespace SIE
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
 			LandscapeSeams = 1 << 5,
+			StockingMaterial = 1 << 6,  // PROVISIONAL demo bit: selects the stocking shader path
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,

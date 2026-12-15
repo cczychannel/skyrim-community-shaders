@@ -36,6 +36,7 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/StockingMaterial.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -114,6 +115,7 @@ namespace globals
 		CSEditor csEditor{};
 		ExponentialHeightFog exponentialHeightFog{};
 		TruePBR truePBR{};
+		StockingMaterial stockingMaterial{};
 		Skin skin{};
 		SceneManager sceneManager{};
 		PostProcessing postProcessing{};
