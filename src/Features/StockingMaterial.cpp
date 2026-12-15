@@ -991,10 +991,6 @@ void StockingMaterial::DrawSettings()
 		const char* fiberLabel = T("feature.stocking_material.fiber_rotation", "Fibre Rotation");
 		Util::FitNextItemWithLabel(fiberLabel);
 		ImGui::SliderFloat(fiberLabel, &def.fiberRotation, -180.0f, 180.0f, "%.0f°");
-
-		const char* baseLabel = T("feature.stocking_material.base_color_mult", "Base Color Multiplier");
-		Util::FitNextItemWithLabel(baseLabel);
-		ImGui::SliderFloat(baseLabel, &def.baseColorMult, 0.0f, 10.0f, "%.2f");
 	}
 
 	// ------------------------------------------------------------------ knit
@@ -1107,6 +1103,10 @@ void StockingMaterial::DrawSettings()
 		Util::FitNextItemWithLabel(thicknessLabel);
 		ImGui::SliderFloat(thicknessLabel, &def.tintThickness, 0.0f, 2.0f, "%.2f");
 		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
+
+		const char* baseLabel = T("feature.stocking_material.base_color_mult", "Base Color Multiplier");
+		Util::FitNextItemWithLabel(baseLabel);
+		ImGui::SliderFloat(baseLabel, &def.baseColorMult, 0.0f, 10.0f, "%.2f");
 	}
 
 	// ------------------------------------------------------------------ save
