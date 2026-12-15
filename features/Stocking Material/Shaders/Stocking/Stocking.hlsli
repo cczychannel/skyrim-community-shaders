@@ -14,7 +14,7 @@
 // definition (8 x 1 RGBA32F, sampled at the texel centres):
 //   texel 0: glossiness (0..1), specular mult, anisotropy, fine weight
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
-//   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, unused
+//   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, alpha-driven tint
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
 //   texel 4: unused, tint colour brightness (HSB value), emission strength, opacity contrast
 //   texel 5: knit scale, knit rotation (deg), overall opacity
@@ -54,7 +54,7 @@ namespace Stocking
 	}
 
 	/** @brief Applies the stocking colour model to material.BaseColor (before the lighting composite). */
-	void ApplyBaseColor(inout MaterialProperties a_material)
+	void ApplyBaseColor(inout MaterialProperties a_material, float a_sourceAlpha)
 	{
 		const float4 params2 = Param(2);
 		const float4 params3 = Param(3);
@@ -67,8 +67,12 @@ namespace Stocking
 		// Coverage is the master switch for every added colour: at Coverage=0 the fabric keeps
 		// its original colour, and hue/saturation do not touch it either.
 		const float coverage = saturate(params2.z);
+		// Alpha Driven Tint is a secondary Coverage switch: low original alpha => less recolouring.
+		// It only scales the colour mix and never modifies the output alpha.
+		const float alphaMask = lerp(1.0, saturate(a_sourceAlpha), saturate(params2.w));
+		const float effectiveCoverage = coverage * alphaMask;
 		float3 tint = a_material.BaseColor;
-		if (coverage > 0.0) {
+		if (effectiveCoverage > 0.0) {
 			// Saturation around the luminance axis.
 			const float luma = dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722));
 			tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
@@ -84,11 +88,11 @@ namespace Stocking
 			// H/S/B describe the exact tint colour only (HSB, all 0..1).
 			const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 			if (params3.x > 1.5) {
-				tint = lerp(tint, target, coverage);
+				tint = lerp(tint, target, effectiveCoverage);
 			} else {
 				const float structure = lerp(0.35, 1.0, fabricLuma);
 				const float gain = lerp(1.0, structure, saturate(params3.y));
-				tint = lerp(tint, target * gain, coverage);
+				tint = lerp(tint, target * gain, effectiveCoverage);
 			}
 		}
 
@@ -239,13 +243,16 @@ namespace Stocking
 	 * a fully opaque texture. Overall Opacity then scales the result (1 = unchanged, 0 = invisible).
 	 * Both are independent of Coverage and only touch the output alpha, never the RGB colour.
 	 */
-	float ApplyOpacity(float a_alpha)
+	float ApplyOpacity(float a_alpha, float a_sourceAlpha)
 	{
-		const float contrast = saturate(Param(4).w);
+		const float contrast = clamp(Param(4).w, 0.0, 2.0);
 		const float overall = saturate(Param(5).z);
-		const float original = saturate(a_alpha);
-		const float contrasted = lerp(original, smoothstep(0.0, 1.0, original), contrast);
-		return saturate(contrasted * overall);
+		// The contrast curve reads the same original texture alpha as Alpha Driven Tint; the
+		// resulting ratio is applied to the final alpha so material/vertex alpha still survive.
+		const float source = saturate(a_sourceAlpha);
+		const float contrasted = lerp(source, smoothstep(0.0, 1.0, source), contrast);
+		const float contrastGain = source > 1e-4 ? contrasted / source : 1.0;
+		return saturate(a_alpha * contrastGain * overall);
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)

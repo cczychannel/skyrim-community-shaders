@@ -38,12 +38,13 @@ struct StockingDefinition
 	float tintSaturation = 1.0f;  // HSB saturation 0..1
 	float tintOverride = 0.0f;
 	float tintColorValue = 1.0f;  // HSB brightness (value) of the tint colour, 0..1
+	float alphaDrivenTint = 0.0f;  // 0..1: scales Coverage by the original texture alpha
 	float tintMode = 0.0f;
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
 	float emission = 0.0f;         // self-illumination strength
-	float opacityContrast = 0.0f;  // alpha contrast around the original texture alpha, 0..1
+	float opacityContrast = 0.0f;  // alpha contrast around the original texture alpha, 0..2
 	float overallOpacity = 1.0f;   // overall alpha multiplier, 0..1 (1 = original)
 
 	// knit / weave normal

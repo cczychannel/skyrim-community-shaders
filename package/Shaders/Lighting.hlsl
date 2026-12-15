@@ -2129,7 +2129,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(CS_STOCKING_MATERIAL)
-	Stocking::ApplyBaseColor(material);
+	Stocking::ApplyBaseColor(material, baseColor.w);
 #	endif
 
 	bool dynamicCubemap = false;
@@ -3235,7 +3235,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif  // ANISOTROPIC_ALPHA
 
 #		if defined(CS_STOCKING_MATERIAL)
-	alpha = Stocking::ApplyOpacity(alpha);
+	alpha = Stocking::ApplyOpacity(alpha, baseColor.w);
 #		endif
 
 	psout.Diffuse.w = alpha;
