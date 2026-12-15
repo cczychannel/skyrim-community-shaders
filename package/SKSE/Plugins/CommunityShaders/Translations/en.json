@@ -4288,7 +4288,7 @@
     "feature.stocking_material.name": "Stocking Material",
     "feature.stocking_material.normal_strength": "Normal Map Strength",
     "feature.stocking_material.overall_opacity": "Overall Opacity",
-    "feature.stocking_material.overall_opacity_hint": "Scales the final alpha after Transparency: 1 = unchanged, 0 = fully transparent. Independent of Coverage.",
+    "feature.stocking_material.overall_opacity_hint": "Multiplies the transparency amount (1-alpha) after Transparency: 1 = unchanged, 0 = 3x transparency (e.g. alpha 0.90 -> 0.70, 0.70 -> 0.10). Independent of Coverage and of the Alpha Driven Tint source.",
     "feature.stocking_material.reload": "Reload from disk",
     "feature.stocking_material.reload_hint": "Reads Data\\StockingMaterials\\*.json. Each definition matches one or more diffuse texture paths.",
     "feature.stocking_material.save": "Save",

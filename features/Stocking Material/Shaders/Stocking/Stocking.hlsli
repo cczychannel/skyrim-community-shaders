@@ -281,14 +281,17 @@ namespace Stocking
 	 *
 	 * Transparency multiplies opacity linearly (0 = unchanged, 1 = fully transparent) and only
 	 * ever lowers it; the same scaled source alpha is what Alpha Driven Tint reads. Overall
-	 * Opacity then scales the final alpha (1 = unchanged, 0 = invisible). Both are independent of
-	 * Coverage and only touch alpha, never the RGB colour.
+	 * Opacity multiplies the transparency amount (1-alpha): 1 = unchanged, 0 = 3x transparency
+	 * (e.g. alpha 0.90 -> 0.70 and 0.70 -> 0.10). Both are independent of Coverage and only touch
+	 * alpha, never the RGB colour.
 	 */
 	float ApplyOpacity(float a_alpha)
 	{
 		const float transparency = saturate(Param(4).w);
 		const float overall = saturate(Param(5).z);
-		return saturate(a_alpha * (1.0 - transparency) * overall);
+		const float alphaBeforeOverall = saturate(a_alpha * (1.0 - transparency));
+		const float transparencyScale = 1.0 + 2.0 * (1.0 - overall);
+		return saturate(1.0 - (1.0 - alphaBeforeOverall) * transparencyScale);
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)

@@ -1174,7 +1174,7 @@ void StockingMaterial::DrawSettings()
 		const char* overallOpacityLabel = T("feature.stocking_material.overall_opacity", "Overall Opacity");
 		Util::FitNextItemWithLabel(overallOpacityLabel);
 		ImGui::SliderFloat(overallOpacityLabel, &def.overallOpacity, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.overall_opacity_hint", "Scales the final alpha after Transparency: 1 = unchanged, 0 = fully transparent. Independent of Coverage."), false);
+		Util::SettingHint(T("feature.stocking_material.overall_opacity_hint", "Multiplies the transparency amount (1-alpha) after Transparency: 1 = unchanged, 0 = 3x transparency (e.g. alpha 0.90 -> 0.70, 0.70 -> 0.10). Independent of Coverage and of the Alpha Driven Tint source."), false);
 	}
 
 	// ------------------------------------------------------------------ save

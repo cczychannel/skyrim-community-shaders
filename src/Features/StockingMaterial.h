@@ -45,7 +45,7 @@ struct StockingDefinition
 	float tintThickness = 1.0f;
 	float emission = 0.0f;         // self-illumination strength
 	float transparency = 0.0f;     // 0..1 linear opacity multiplier (0 = original, 1 = fully transparent)
-	float overallOpacity = 1.0f;   // overall alpha multiplier, 0..1 (1 = original)
+	float overallOpacity = 1.0f;   // 0..1: 1 = original, 0 = 3x transparency amount (1-alpha)
 	float aoStrength = 0.0f;       // final black multiply AO overlay strength, 0..1
 
 	// knit / weave normal
