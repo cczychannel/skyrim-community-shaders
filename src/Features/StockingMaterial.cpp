@@ -336,7 +336,7 @@ namespace
 		return {
 			a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight,
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
-			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.tintValue,
+			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, 0.0f,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
 			a_definition.baseColorMult, a_definition.tintColorValue, 0.0f, 0.0f,
 			a_definition.knitScale, a_definition.knitRotation, 0.0f, 0.0f,
@@ -692,14 +692,11 @@ void StockingMaterial::LoadDefinitions()
 			def.tintOverride = config.value("tintOverride", def.tintOverride);
 			if (config.contains("tintColorValue")) {
 				def.tintColorValue = config.value("tintColorValue", def.tintColorValue);
-				def.tintValue = config.value("tintValue", def.tintValue);
 			} else {
-				// Legacy files used tintValue as the tint colour's HSV value; keep that look and default overall brightness to 1.
+				// Legacy files used tintValue as the tint colour's HSV value (v15 and the first 2.0 build).
 				def.tintColorValue = config.value("tintValue", def.tintColorValue);
-				def.tintValue = 1.0f;
 			}
 			def.tintColorValue = std::clamp(def.tintColorValue, 0.0f, 1.0f);
-			def.tintValue = std::clamp(def.tintValue, 0.0f, 4.0f);
 			def.tintMode = config.value("tintMode", def.tintMode);
 			def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
@@ -904,7 +901,6 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
 	config["tintOverride"] = a_definition.tintOverride;
 	config["tintColorValue"] = std::clamp(a_definition.tintColorValue, 0.0f, 1.0f);
-	config["tintValue"] = a_definition.tintValue;
 	config["tintMode"] = a_definition.tintMode;
 	config["tintKeepShading"] = a_definition.tintKeepShading;
 	config["tintSpecularTint"] = a_definition.tintSpecularTint;
@@ -1082,12 +1078,7 @@ void StockingMaterial::DrawSettings()
 		const char* colourValueLabel = T("feature.stocking_material.tint_color_value", "Brightness");
 		Util::FitNextItemWithLabel(colourValueLabel);
 		ImGui::SliderFloat(colourValueLabel, &def.tintColorValue, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "Brightness of the tint colour itself (HSV value): 0 = black, 1 = full."), false);
-
-		const char* valueLabel = T("feature.stocking_material.tint_value", "Value");
-		Util::FitNextItemWithLabel(valueLabel);
-		ImGui::SliderFloat(valueLabel, &def.tintValue, 0.0f, 4.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.tint_value_hint", "Overall brightness of the whole stocking: 0 = black, 1 = unchanged. Does not affect the tint colour or coverage."), false);
+		Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "Brightness of the tint colour (HSV value). Coverage turns the colour on; 0 still shows a dim colour, 1 is full."), false);
 
 		const char* keepShadingLabel = T("feature.stocking_material.tint_keep_shading", "Keep Fabric Shading");
 		Util::FitNextItemWithLabel(keepShadingLabel);

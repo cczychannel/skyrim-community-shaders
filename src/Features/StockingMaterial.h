@@ -38,7 +38,6 @@ struct StockingDefinition
 	float tintSaturation = 1.0f;
 	float tintOverride = 0.0f;
 	float tintColorValue = 1.0f;  // HSV value of the tint colour (colour brightness)
-	float tintValue = 1.0f;       // overall brightness of the whole stocking
 	float tintMode = 0.0f;
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
