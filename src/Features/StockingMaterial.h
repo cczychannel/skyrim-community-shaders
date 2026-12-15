@@ -37,7 +37,8 @@ struct StockingDefinition
 	float tintHue = 0.0f;
 	float tintSaturation = 1.0f;
 	float tintOverride = 0.0f;
-	float tintValue = 1.0f;
+	float tintColorValue = 1.0f;  // HSV value of the tint colour (colour brightness)
+	float tintValue = 1.0f;       // overall brightness of the whole stocking
 	float tintMode = 0.0f;
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
@@ -47,11 +48,7 @@ struct StockingDefinition
 	// knit / weave normal
 	float knitScale = 0.2f;
 	float knitRotation = 0.0f;
-	float knitSpace = 0.0f;      // 0 = UV tiling, 1 = body space (mm per repeat)
-	float knitRepeatMm = 200.0f;
-	float knitTexture = 0.0f;    // 0 = built-in fine, 1 = built-in coarse, 2 = custom file
 	std::string knitCustomPath;  // relative to the game Data folder
-	float knitRibWidthMm = 6.0f;
 	float knitTargetStd = 0.25f;
 	bool knitFlipY = false;
 
@@ -113,8 +110,7 @@ public:
 	bool loadedDefinitions = false;
 
 	// knit textures shared by definitions
-	eastl::unique_ptr<Texture2D> knitFine;
-	eastl::unique_ptr<Texture2D> knitCoarse;
+	eastl::unique_ptr<Texture2D> knitNeutral;  // 1x1 neutral normal fallback when a definition has no custom weave
 	std::vector<std::string> customNormals;  // file names in Data\Shaders\Stocking\Custom
 
 	struct Settings
@@ -141,7 +137,6 @@ private:
 	void LoadDefinitions();
 	void RebuildDataTextures();
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
-	eastl::unique_ptr<Texture2D> LoadKnitNormalFile(const char* a_path) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
 	void RefreshCustomNormals();

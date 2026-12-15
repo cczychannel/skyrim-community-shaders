@@ -14,10 +14,10 @@
 // definition (8 x 1 RGBA32F, sampled at the texel centres):
 //   texel 0: glossiness (0..1), specular mult, anisotropy, fine weight
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
-//   texel 2: tint hue (deg), tint saturation, tint override, tint value
+//   texel 2: tint hue (deg), tint saturation, tint coverage, overall brightness ("Value")
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: base color mult
-//   texel 5: knit scale, knit rotation (deg), knit space (0 = UV, 1 = body mm), knit repeat (mm)
+//   texel 4: base color mult, tint colour brightness (HSV value)
+//   texel 5: knit scale, knit rotation (deg)
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
 
@@ -58,8 +58,9 @@ namespace Stocking
 	{
 		const float4 params2 = Param(2);
 		const float4 params3 = Param(3);
+		const float4 params4 = Param(4);
 
-		// Saturation around the luminance axis (extrapolates above 1).
+		// Saturation around the luminance axis.
 		const float luma = dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722));
 		float3 tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
 
@@ -73,7 +74,7 @@ namespace Stocking
 		const float coverage = saturate(params2.z);
 		if (coverage > 0.0) {
 			const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-			const float3 target = params2.w * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
+			const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 			if (params3.x > 1.5) {
 				tint = lerp(tint, target, coverage);
 			} else {
@@ -84,7 +85,9 @@ namespace Stocking
 			}
 		}
 
-		a_material.BaseColor = max(tint, 0.0) * Param(4).x;
+		// Base Color Multiplier and the overall brightness (Value) both scale the diffuse output;
+		// the tint colour itself was already built from tint hue/saturation/colour brightness above.
+		a_material.BaseColor = max(tint, 0.0) * params4.x * params2.w;
 	}
 
 	void DirectLight(out DirectLightingOutput a_output, DirectContext a_context, MaterialProperties a_material, float3x3 a_tbnTr, float2 a_uv)
@@ -95,6 +98,7 @@ namespace Stocking
 		const float4 params1 = Param(1);
 		const float4 params2 = Param(2);
 		const float4 params3 = Param(3);
+		const float4 params4 = Param(4);
 		const float4 params5 = Param(5);
 
 		const float3 L = normalize(a_context.lightDir);
@@ -134,13 +138,7 @@ namespace Stocking
 		float knitShade = 1.0;
 		if (knit > 0.0) {
 			const float knitScale = max(params5.x, 0.01);
-			float2 knitUv;
-			if (params5.z > 0.5) {
-				// 14.3 mm per Skyrim world unit; knitRepeatMm is millimetres per repeat.
-				knitUv = float2(dot(a_context.positionWS, side), dot(a_context.positionWS, fibre)) * (14.3 / max(params5.w, 1.0));
-			} else {
-				knitUv = a_uv * knitScale;
-			}
+			const float2 knitUv = a_uv * knitScale;
 
 			float knitRotSin, knitRotCos;
 			sincos(radians(params5.y), knitRotSin, knitRotCos);
@@ -200,7 +198,7 @@ namespace Stocking
 		// Tint follow-through: the highlight follows the hue, and Thickness mode darkens the
 		// grazing parts (Beer-Lambert absorption).
 		const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-		const float3 target = params2.w * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
+		const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 		const float coverage = saturate(params2.z);
 
 		if (coverage > 0.0 && params3.z > 0.0) {
@@ -217,6 +215,12 @@ namespace Stocking
 			a_output.specular *= depth;
 			a_output.transmission *= depth;
 		}
+
+		// Overall brightness (the Value slider) scales the whole stocking. The direct and indirect
+		// diffuse are scaled through material.BaseColor in ApplyBaseColor, so only the specular /
+		// transmission terms are scaled here.
+		a_output.specular *= params2.w;
+		a_output.transmission *= params2.w;
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)
@@ -226,7 +230,7 @@ namespace Stocking
 
 		const float NdotV = saturate(dot(normalize(a_context.worldNormal), normalize(a_context.viewDir)));
 		const float2 envBRDF = BRDF::EnvBRDF(0.5, NdotV);
-		a_lobeWeights.specular = saturate(float3(0.045, 0.045, 0.045) * envBRDF.x + envBRDF.y);
+		a_lobeWeights.specular = saturate(float3(0.045, 0.045, 0.045) * envBRDF.x + envBRDF.y) * max(Param(2).w, 0.0);
 	}
 }
 
