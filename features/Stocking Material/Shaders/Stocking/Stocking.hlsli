@@ -60,6 +60,10 @@ namespace Stocking
 		const float4 params3 = Param(3);
 		const float4 params4 = Param(4);
 
+		// KeepShading uses the fabric's own luminance (its transparency cues), captured before any
+		// colour slider runs, so hue/saturation/brightness can only change colour, never translucency.
+		const float fabricLuma = saturate(dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722)) * 2.0);
+
 		// Saturation around the luminance axis.
 		const float luma = dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722));
 		float3 tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
@@ -78,8 +82,7 @@ namespace Stocking
 			if (params3.x > 1.5) {
 				tint = lerp(tint, target, coverage);
 			} else {
-				const float baseLuma = saturate(dot(tint, float3(0.2126, 0.7152, 0.0722)) * 2.0);
-				const float structure = lerp(0.35, 1.0, baseLuma);
+				const float structure = lerp(0.35, 1.0, fabricLuma);
 				const float gain = lerp(1.0, structure, saturate(params3.y));
 				tint = lerp(tint, target * gain, coverage);
 			}
@@ -206,10 +209,13 @@ namespace Stocking
 			a_output.transmission *= specTint;
 		}
 
-		if (coverage > 0.0 && params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
+		// Thickness mode densifies the fabric towards the silhouette. Its absorption is deliberately
+		// a fixed neutral value (the old black-tint depth), not derived from the tint colour: colour
+		// sliders must not be able to change the model's own transparency / thickness cue.
+		if (params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
 			const float ndv = saturate(dot(Nspec, V));
 			const float path = saturate((1.0 / max(ndv, 0.35) - 1.0) * 0.8) * params3.w;
-			const float3 absorb = -log(max(target, 0.02)) + 0.8;
+			const float3 absorb = float3(4.712389, 4.712389, 4.712389);  // -log(0.02) + 0.8
 			const float3 depth = exp(-absorb * path * 2.0);
 			a_output.diffuse *= depth;
 			a_output.specular *= depth;
