@@ -30,6 +30,9 @@ struct DirectContext
 #elif defined(CS_HAIR_SHADING)
 	float hairShadow;
 #endif
+#if defined(CS_STOCKING_MATERIAL)
+	float3 positionWS;
+#endif
 };
 
 struct IndirectContext

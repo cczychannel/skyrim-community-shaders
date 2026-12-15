@@ -17,7 +17,9 @@
 //   texel 2: tint hue (deg), tint saturation, tint override, tint value
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
 //   texel 4: base color mult
+//   texel 5: knit scale, knit rotation (deg), knit space (0 = UV, 1 = body mm), knit repeat (mm)
 Texture2D<float4> TexStockingParams : register(t124);
+Texture2D<float4> TexStockingKnit : register(t125);
 
 namespace Stocking
 {
@@ -93,6 +95,7 @@ namespace Stocking
 		const float4 params1 = Param(1);
 		const float4 params2 = Param(2);
 		const float4 params3 = Param(3);
+		const float4 params5 = Param(5);
 
 		const float3 L = normalize(a_context.lightDir);
 		const float3 V = normalize(a_context.viewDir);
@@ -115,15 +118,59 @@ namespace Stocking
 		}
 		T = normalize(T);
 
+		// Geometric frame for the knit sample, so the weave never inherits the base normal's tilt.
+		const float3 side = cross(N, T);
+		const float3 fibre = T;
+
 		// Base normal map and the geometric normal are independent perturbations.
 		const float normalStrength = saturate(params1.x);
 		const float3 mapped = normalize(lerp(N, a_context.worldNormal, normalStrength));
-		const float3 tilt = mapped - N * dot(mapped, N);
+		float3 tilt = mapped - N * dot(mapped, N);
+
+		// Tiling knit normal: additive relief, a first-order swing of the fibre axis, and
+		// thread-trough shading.
+		const float knit = saturate(params1.z);
+		float knitAzimuth = 0.0;
+		float knitShade = 1.0;
+		if (knit > 0.0) {
+			const float knitScale = max(params5.x, 0.01);
+			float2 knitUv;
+			if (params5.z > 0.5) {
+				// 14.3 mm per Skyrim world unit; knitRepeatMm is millimetres per repeat.
+				knitUv = float2(dot(a_context.positionWS, side), dot(a_context.positionWS, fibre)) * (14.3 / max(params5.w, 1.0));
+			} else {
+				knitUv = a_uv * knitScale;
+			}
+
+			float knitRotSin, knitRotCos;
+			sincos(radians(params5.y), knitRotSin, knitRotCos);
+			const float2 rotated = float2(knitRotCos * knitUv.x - knitRotSin * knitUv.y,
+			                              knitRotSin * knitUv.x + knitRotCos * knitUv.y);
+
+			// Gradients from the continuous coordinate, sample uses frac() so tiling works with a clamped sampler.
+			const float2 duv = ddx(rotated);
+			const float2 dvy = ddy(rotated);
+			const float3 raw = TexStockingKnit.SampleGrad(SampColorSampler, frac(rotated), duv, dvy).xyz;
+			const float3 knitN = raw * 2.0 - 1.0;
+
+			tilt += (side * knitN.x + fibre * knitN.y) * knit;
+			knitAzimuth = knitN.x * knit * 0.15;
+			const float thread = saturate(0.5 + knitN.y * 2.0);
+			knitShade = lerp(1.0, thread, saturate(params1.w));
+		}
+
+		// Sum, renormalise, then rebuild the fibre axis from the combined normal.
 		const float3 Nspec = normalize(N + tilt);
 
 		float rotSin, rotCos;
 		sincos(radians(params1.y), rotSin, rotCos);
-		const float3 Tspec = FibreAxis(T, Nspec, rotSin, rotCos);
+		float3 Tspec = FibreAxis(T, Nspec, rotSin, rotCos);
+		if (knitAzimuth != 0.0) {
+			float asin, acos;
+			sincos(knitAzimuth, asin, acos);
+			const float3 binormal = cross(Nspec, Tspec);
+			Tspec = normalize(Tspec * acos + binormal * asin);
+		}
 		const float3 Bspec = normalize(cross(Nspec, Tspec));
 
 		const float glossiness = saturate(params0.x);
@@ -144,6 +191,11 @@ namespace Stocking
 		a_output.diffuse = diffuse;
 		a_output.specular = 0;
 		a_output.transmission = specular;
+
+		// Knit micro occlusion on the base and the highlight.
+		a_output.diffuse *= knitShade;
+		a_output.specular *= knitShade;
+		a_output.transmission *= knitShade;
 
 		// Tint follow-through: the highlight follows the hue, and Thickness mode darkens the
 		// grazing parts (Beer-Lambert absorption).

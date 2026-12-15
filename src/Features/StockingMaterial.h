@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <unordered_map>
@@ -38,7 +39,24 @@ struct StockingDefinition
 	float tintThickness = 1.0f;
 	float baseColorMult = 1.0f;
 
+	// knit / weave normal
+	float knitScale = 0.2f;
+	float knitRotation = 0.0f;
+	float knitSpace = 0.0f;      // 0 = UV tiling, 1 = body space (mm per repeat)
+	float knitRepeatMm = 200.0f;
+	float knitTexture = 0.0f;    // 0 = built-in fine, 1 = built-in coarse, 2 = custom file
+	std::string knitCustomPath;  // relative to the game Data folder
+	float knitRibWidthMm = 6.0f;
+	float knitTargetStd = 0.25f;
+	bool knitFlipY = false;
+
+	std::string sourceFile;  // JSON file this definition was loaded from
+	eastl::unique_ptr<Texture2D> knitCustom;
+	float knitPeriodTexels = 0.0f;
+	std::uint32_t knitTextureWidth = 0;
+
 	eastl::unique_ptr<Texture2D> dataTexture;
+	std::array<float, 32> dataSnapshot{};
 };
 
 /**
@@ -70,14 +88,31 @@ public:
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
+	/** @brief Reloads definitions from Data\\StockingMaterials and rebuilds their data textures. */
+	bool ReloadDefinitions();
 
 	std::vector<StockingDefinition> definitions;
 	std::unordered_map<std::string, std::size_t> byTexture;
 	std::string status;
 	bool loadedDefinitions = false;
 
+	// knit textures shared by definitions
+	eastl::unique_ptr<Texture2D> knitFine;
+	eastl::unique_ptr<Texture2D> knitCoarse;
+	std::vector<std::string> customNormals;  // file names in Data\Shaders\Stocking\Custom
+
+	// UI state
+	int selectedDefinition = 0;
+	std::string saveStatus;
+	bool saveStatusOk = true;
+	bool customNormalsScanned = false;
+
 private:
 	void LoadDefinitions();
 	void RebuildDataTextures();
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
+	eastl::unique_ptr<Texture2D> LoadKnitNormalFile(const char* a_path) const;
+	bool LoadCustomKnit(StockingDefinition& a_definition) const;
+	bool SaveDefinition(const StockingDefinition& a_definition) const;
+	void RefreshCustomNormals();
 };

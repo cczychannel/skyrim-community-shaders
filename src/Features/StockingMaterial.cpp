@@ -8,11 +8,16 @@
 #include "Stocking/BSLightingShaderMaterialStocking.h"
 #include "Utils/UI.h"
 
+#include <DirectXTex.h>
+
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cwctype>
 #include <filesystem>
-#include <fstream>
 #include <format>
+#include <fstream>
+#include <limits>
 #include <stdexcept>
 
 #define I18N_KEY_PREFIX "feature.stocking_material."
@@ -26,6 +31,199 @@ namespace
 			return static_cast<char>(std::tolower(a_char));
 		});
 		return a_path;
+	}
+
+	std::string WideToUtf8(const std::wstring& a_text)
+	{
+		if (a_text.empty()) {
+			return {};
+		}
+		const int size = ::WideCharToMultiByte(CP_UTF8, 0, a_text.c_str(), static_cast<int>(a_text.size()), nullptr, 0, nullptr, nullptr);
+		if (size <= 0) {
+			return {};
+		}
+		std::string result(static_cast<std::size_t>(size), '\0');
+		::WideCharToMultiByte(CP_UTF8, 0, a_text.c_str(), static_cast<int>(a_text.size()), result.data(), size, nullptr, nullptr);
+		return result;
+	}
+
+	std::wstring Utf8ToWide(const std::string& a_text)
+	{
+		if (a_text.empty()) {
+			return {};
+		}
+		const int size = ::MultiByteToWideChar(CP_UTF8, 0, a_text.c_str(), static_cast<int>(a_text.size()), nullptr, 0);
+		if (size <= 0) {
+			return {};
+		}
+		std::wstring result(static_cast<std::size_t>(size), L'\0');
+		::MultiByteToWideChar(CP_UTF8, 0, a_text.c_str(), static_cast<int>(a_text.size()), result.data(), size);
+		return result;
+	}
+
+	const std::filesystem::path kKnitCustomFolder = std::filesystem::path(L"Data") / L"Shaders" / L"Stocking" / L"Custom";
+
+	// Normal maps are frequently BC-compressed, sRGB or BGRA, so pick a conversion path per source.
+	HRESULT CopyKnitPixelsToRgba8(const DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
+	{
+		const auto& meta = a_source.GetMetadata();
+		const auto* src = a_source.GetImage(0, 0, 0);
+		if (!src || !src->pixels) {
+			return E_INVALIDARG;
+		}
+
+		HRESULT hr = a_result.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, meta.width, meta.height, 1, 1);
+		if (FAILED(hr)) {
+			return hr;
+		}
+		const auto* dst = a_result.GetImage(0, 0, 0);
+		if (!dst || !dst->pixels) {
+			return E_POINTER;
+		}
+
+		const bool bgra = meta.format == DXGI_FORMAT_B8G8R8A8_UNORM || meta.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+		                  meta.format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		const bool tenBit = meta.format == DXGI_FORMAT_R10G10B10A2_UNORM;
+		if (!bgra && !tenBit && meta.format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && meta.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+			return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+		}
+
+		for (std::size_t y = 0; y < meta.height; ++y) {
+			const auto* srcRow = src->pixels + y * src->rowPitch;
+			auto* dstRow = dst->pixels + y * dst->rowPitch;
+			for (std::size_t x = 0; x < meta.width; ++x) {
+				std::uint8_t r = 0, g = 0, b = 0, a = 255;
+				if (tenBit) {
+					const auto value = reinterpret_cast<const std::uint32_t*>(srcRow)[x];
+					r = static_cast<std::uint8_t>(((value >> 0) & 0x3FF) >> 2);
+					g = static_cast<std::uint8_t>(((value >> 10) & 0x3FF) >> 2);
+					b = static_cast<std::uint8_t>(((value >> 20) & 0x3FF) >> 2);
+					a = static_cast<std::uint8_t>(((value >> 30) & 0x3) * 85);
+				} else {
+					const auto* px = srcRow + x * 4;
+					if (bgra) {
+						b = px[0];
+						g = px[1];
+						r = px[2];
+						a = px[3];
+					} else {
+						r = px[0];
+						g = px[1];
+						b = px[2];
+						a = px[3];
+					}
+				}
+				dstRow[x * 4 + 0] = r;
+				dstRow[x * 4 + 1] = g;
+				dstRow[x * 4 + 2] = b;
+				dstRow[x * 4 + 3] = a;
+			}
+		}
+		return S_OK;
+	}
+
+	// Reads any normal map into a plain R8G8B8A8_UNORM copy.
+	HRESULT LoadKnitImageRgba8(const std::filesystem::path& a_path, DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
+	{
+		const bool isDds = _wcsicmp(a_path.extension().c_str(), L".dds") == 0;
+		HRESULT hr = isDds
+		                ? DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, a_source)
+		                : DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, a_source);
+		if (FAILED(hr)) {
+			// Files are frequently mislabelled (.jpg that is really DDS and vice versa).
+			DirectX::ScratchImage retry;
+			const HRESULT hr2 = isDds
+			                        ? DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, retry)
+			                        : DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, retry);
+			if (FAILED(hr2)) {
+				logger::error("[StockingMaterial] normal map read failed for {} (dds=0x{:08X}, wic=0x{:08X})", a_path.string(),
+					static_cast<std::uint32_t>(isDds ? hr : hr2), static_cast<std::uint32_t>(isDds ? hr2 : hr));
+				return hr2;
+			}
+			a_source = std::move(retry);
+		}
+
+		const auto& meta = a_source.GetMetadata();
+		const DXGI_FORMAT format = meta.format;
+
+		if (DirectX::IsCompressed(format)) {
+			hr = DirectX::Decompress(a_source.GetImages(), a_source.GetImageCount(), meta, DXGI_FORMAT_R8G8B8A8_UNORM, a_result);
+			if (FAILED(hr)) {
+				logger::error("[StockingMaterial] normal map decompress failed 0x{:08X}", static_cast<std::uint32_t>(hr));
+				return hr;
+			}
+			return S_OK;
+		}
+
+		hr = DirectX::Convert(a_source.GetImages(), a_source.GetImageCount(), meta, DXGI_FORMAT_R8G8B8A8_UNORM,
+			DirectX::TEX_FILTER_DEFAULT, 0, a_result);
+		if (SUCCEEDED(hr)) {
+			return S_OK;
+		}
+		// sRGB sources (JPEG / many PNGs) need the explicit conversion flags.
+		hr = DirectX::Convert(a_source.GetImages(), a_source.GetImageCount(), meta, DXGI_FORMAT_R8G8B8A8_UNORM,
+			static_cast<DirectX::TEX_FILTER_FLAGS>(DirectX::TEX_FILTER_DEFAULT | DirectX::TEX_FILTER_SRGB_IN | DirectX::TEX_FILTER_SRGB_OUT),
+			0, a_result);
+		if (SUCCEEDED(hr)) {
+			return S_OK;
+		}
+
+		// Last resort: swizzle the 32-bit layouts by hand (a normal map needs no gamma maths).
+		hr = CopyKnitPixelsToRgba8(a_source, a_result);
+		if (FAILED(hr)) {
+			logger::error("[StockingMaterial] unsupported normal map format {} for {}", static_cast<int>(format), a_path.string());
+		}
+		return hr;
+	}
+
+	// Dominant period (in texels) of a normal map, from the autocorrelation of its column-averaged profile.
+	float EstimateKnitPeriod(const std::uint8_t* a_pixels, std::size_t a_width, std::size_t a_height, std::size_t a_rowPitch, std::size_t a_channel)
+	{
+		if (!a_pixels || a_width < 8 || a_height < 4) {
+			return 0.0f;
+		}
+
+		std::vector<float> profile(a_width, 0.0f);
+		for (std::size_t y = 0; y < a_height; ++y) {
+			const std::uint8_t* row = a_pixels + y * a_rowPitch;
+			for (std::size_t x = 0; x < a_width; ++x) {
+				profile[x] += static_cast<float>(row[x * 4 + a_channel]);
+			}
+		}
+
+		float mean = 0.0f;
+		for (auto& value : profile) {
+			value /= static_cast<float>(a_height);
+			mean += value;
+		}
+		mean /= static_cast<float>(profile.size());
+		for (auto& value : profile) {
+			value -= mean;
+		}
+
+		double energy = 0.0;
+		for (float value : profile) {
+			energy += static_cast<double>(value) * value;
+		}
+		if (energy <= 1e-6) {
+			return 0.0f;
+		}
+
+		const std::size_t maxLag = a_width / 2;
+		float bestLag = 0.0f;
+		double bestScore = 0.0;
+		for (std::size_t lag = 2; lag < maxLag; ++lag) {
+			double sum = 0.0;
+			for (std::size_t x = 0; x + lag < a_width; ++x) {
+				sum += static_cast<double>(profile[x]) * profile[x + lag];
+			}
+			const double score = sum / energy;
+			if (score > bestScore) {
+				bestScore = score;
+				bestLag = static_cast<float>(lag);
+			}
+		}
+		return bestScore > 0.25 ? bestLag : 0.0f;
 	}
 
 	struct BSStockingProperty_GetRenderPasses
@@ -69,6 +267,20 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	std::array<float, 32> MakeStockingParams(const StockingDefinition& a_definition)
+	{
+		return {
+			a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight,
+			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
+			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.tintValue,
+			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
+			a_definition.baseColorMult, 0.0f, 0.0f, 0.0f,
+			a_definition.knitScale, a_definition.knitRotation, a_definition.knitSpace, a_definition.knitRepeatMm,
+			0.0f, 0.0f, 0.0f, 0.0f,
+			0.0f, 0.0f, 0.0f, 0.0f
+		};
+	}
+
 	struct BSStockingShader_SetupGeometry
 	{
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
@@ -77,9 +289,24 @@ namespace
 			if (feature.loaded && feature.loadedDefinitions && a_pass && a_pass->shaderProperty) {
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && IsStockingMaterial(property->material)) {
-					if (const auto* def = feature.FindDefinition(static_cast<RE::BSLightingShaderMaterialBase*>(property->material)); def && def->dataTexture) {
-						ID3D11ShaderResourceView* srv = def->dataTexture->srv.get();
-						globals::d3d::context->PSSetShaderResources(124, 1, &srv);
+					if (const auto* def = feature.FindDefinition(static_cast<RE::BSLightingShaderMaterialBase*>(property->material))) {
+						if (def->dataTexture) {
+							ID3D11ShaderResourceView* srv = def->dataTexture->srv.get();
+							globals::d3d::context->PSSetShaderResources(124, 1, &srv);
+						}
+
+						const Texture2D* knit = nullptr;
+						if (def->knitTexture >= 1.5f) {
+							knit = def->knitCustom ? def->knitCustom.get() : feature.knitFine.get();
+						} else if (def->knitTexture >= 0.5f) {
+							knit = feature.knitCoarse.get();
+						} else {
+							knit = feature.knitFine.get();
+						}
+						if (knit) {
+							ID3D11ShaderResourceView* knitSrv = knit->srv.get();
+							globals::d3d::context->PSSetShaderResources(125, 1, &knitSrv);
+						}
 					}
 				}
 			}
@@ -89,10 +316,182 @@ namespace
 	};
 }
 
+eastl::unique_ptr<Texture2D> StockingMaterial::LoadKnitNormalFile(const char* a_path) const
+{
+	auto* device = globals::d3d::device;
+	if (!device) {
+		return nullptr;
+	}
+
+	DirectX::ScratchImage image;
+	const auto path = Utf8ToWide(a_path);
+	HRESULT hr = DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image);
+	if (FAILED(hr)) {
+		logger::error("[StockingMaterial] built-in knit '{}' failed to load (0x{:08X})", a_path, static_cast<std::uint32_t>(hr));
+		return nullptr;
+	}
+
+	DirectX::ScratchImage mipChain;
+	hr = DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::TEX_FILTER_DEFAULT, 0, mipChain);
+	if (FAILED(hr)) {
+		logger::error("[StockingMaterial] built-in knit '{}' mip generation failed (0x{:08X})", a_path, static_cast<std::uint32_t>(hr));
+		return nullptr;
+	}
+
+	ID3D11Resource* resource = nullptr;
+	hr = DirectX::CreateTexture(device, mipChain.GetImages(), mipChain.GetImageCount(), mipChain.GetMetadata(), &resource);
+	if (FAILED(hr) || !resource) {
+		logger::error("[StockingMaterial] built-in knit '{}' texture creation failed (0x{:08X})", a_path, static_cast<std::uint32_t>(hr));
+		return nullptr;
+	}
+
+	auto texture = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(resource), "StockingMaterial::Knit");
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = texture->desc.Format;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Texture2D.MostDetailedMip = 0;
+	srvDesc.Texture2D.MipLevels = static_cast<UINT>(-1);
+	texture->CreateSRV(srvDesc);
+	logger::info("[StockingMaterial] built-in knit '{}' loaded ({}x{})", a_path, texture->desc.Width, texture->desc.Height);
+	return texture;
+}
+
+bool StockingMaterial::LoadCustomKnit(StockingDefinition& a_definition) const
+{
+	auto* device = globals::d3d::device;
+	if (!device) {
+		return false;
+	}
+	if (a_definition.knitCustomPath.empty()) {
+		return false;
+	}
+
+	DirectX::ScratchImage source;
+	DirectX::ScratchImage rgba;
+	const std::filesystem::path path(Utf8ToWide(a_definition.knitCustomPath));
+
+	HRESULT hr = LoadKnitImageRgba8(path, source, rgba);
+	if (FAILED(hr)) {
+		logger::error("[StockingMaterial] custom knit '{}' read/convert failed (0x{:08X})", a_definition.knitCustomPath, static_cast<std::uint32_t>(hr));
+		return false;
+	}
+
+	const auto* image = rgba.GetImage(0, 0, 0);
+	if (!image || !image->pixels || image->width < 4 || image->height < 4) {
+		logger::warn("[StockingMaterial] custom knit '{}' has no usable image data", a_definition.knitCustomPath);
+		return false;
+	}
+	auto* pixels = image->pixels;
+	const std::size_t width = image->width;
+	const std::size_t height = image->height;
+	const std::size_t pitch = image->rowPitch;
+
+	// Measure current strength (xy treated as [-1,1]).
+	double sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumYY = 0.0;
+	const std::size_t count = width * height;
+	for (std::size_t y = 0; y < height; ++y) {
+		const std::uint8_t* row = pixels + y * pitch;
+		for (std::size_t x = 0; x < width; ++x) {
+			const double nx = (static_cast<double>(row[x * 4 + 0]) / 255.0) * 2.0 - 1.0;
+			const double ny = (static_cast<double>(row[x * 4 + 1]) / 255.0) * 2.0 - 1.0;
+			sumX += nx;
+			sumY += ny;
+			sumXX += nx * nx;
+			sumYY += ny * ny;
+		}
+	}
+	const double meanX = sumX / static_cast<double>(count);
+	const double meanY = sumY / static_cast<double>(count);
+	const double stdX = std::sqrt(std::max(sumXX / static_cast<double>(count) - meanX * meanX, 0.0));
+	const double stdY = std::sqrt(std::max(sumYY / static_cast<double>(count) - meanY * meanY, 0.0));
+	const double measuredStd = std::max(0.5 * (stdX + stdY), 1e-4);
+	const double gain = std::clamp(static_cast<double>(a_definition.knitTargetStd) / measuredStd, 0.05, 20.0);
+
+	// Normalise the amplitude, optional Y flip, rebuild Z.
+	for (std::size_t y = 0; y < height; ++y) {
+		std::uint8_t* row = pixels + y * pitch;
+		for (std::size_t x = 0; x < width; ++x) {
+			double nx = (static_cast<double>(row[x * 4 + 0]) / 255.0) * 2.0 - 1.0;
+			double ny = (static_cast<double>(row[x * 4 + 1]) / 255.0) * 2.0 - 1.0;
+			nx *= gain;
+			ny = (a_definition.knitFlipY ? -ny : ny) * gain;
+			const double xy2 = std::min(nx * nx + ny * ny, 0.999);
+			const double nz = std::sqrt(1.0 - xy2);
+			row[x * 4 + 0] = static_cast<std::uint8_t>(std::clamp(nx * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5);
+			row[x * 4 + 1] = static_cast<std::uint8_t>(std::clamp(ny * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5);
+			row[x * 4 + 2] = static_cast<std::uint8_t>(std::clamp(nz * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5);
+			row[x * 4 + 3] = 255;
+		}
+	}
+
+	// Measure the dominant period on the normalised data.
+	a_definition.knitPeriodTexels = EstimateKnitPeriod(pixels, width, height, pitch, 0);
+	a_definition.knitTextureWidth = static_cast<std::uint32_t>(width);
+
+	DirectX::ScratchImage mipChain;
+	hr = DirectX::GenerateMipMaps(rgba.GetImages(), rgba.GetImageCount(), rgba.GetMetadata(), DirectX::TEX_FILTER_DEFAULT, 0, mipChain);
+	if (FAILED(hr)) {
+		logger::error("[StockingMaterial] custom knit '{}' mip generation failed (0x{:08X})", a_definition.knitCustomPath, static_cast<std::uint32_t>(hr));
+		return false;
+	}
+
+	ID3D11Resource* resource = nullptr;
+	hr = DirectX::CreateTexture(device, mipChain.GetImages(), mipChain.GetImageCount(), mipChain.GetMetadata(), &resource);
+	if (FAILED(hr) || !resource) {
+		logger::error("[StockingMaterial] custom knit '{}' texture creation failed (0x{:08X})", a_definition.knitCustomPath, static_cast<std::uint32_t>(hr));
+		return false;
+	}
+
+	auto texture = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(resource), "StockingMaterial::KnitCustom");
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = texture->desc.Format;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Texture2D.MostDetailedMip = 0;
+	srvDesc.Texture2D.MipLevels = static_cast<UINT>(-1);
+	texture->CreateSRV(srvDesc);
+	a_definition.knitCustom = std::move(texture);
+
+	logger::info("[StockingMaterial] custom knit '{}' {}x{} | strength {:.3f} -> {:.3f} (x{:.2f}) | period {} texels",
+		a_definition.knitCustomPath, width, height, measuredStd, a_definition.knitTargetStd, gain, a_definition.knitPeriodTexels);
+	return true;
+}
+
+void StockingMaterial::RefreshCustomNormals()
+{
+	customNormals.clear();
+	customNormalsScanned = true;
+
+	std::error_code ec;
+	std::filesystem::create_directories(kKnitCustomFolder, ec);
+	std::filesystem::directory_iterator it(kKnitCustomFolder, std::filesystem::directory_options::skip_permission_denied, ec);
+	if (ec) {
+		logger::warn("[StockingMaterial] cannot open Data/Shaders/Stocking/Custom");
+		return;
+	}
+	for (const auto& entry : it) {
+		std::error_code entryEc;
+		if (!entry.is_regular_file(entryEc)) {
+			continue;
+		}
+		std::wstring extension = entry.path().extension().wstring();
+		std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t a_char) {
+			return static_cast<wchar_t>(::towlower(a_char));
+		});
+		if (extension != L".dds" && extension != L".png" && extension != L".jpg" && extension != L".jpeg") {
+			continue;
+		}
+		customNormals.push_back(WideToUtf8(entry.path().filename().wstring()));
+	}
+	std::sort(customNormals.begin(), customNormals.end());
+}
+
 void StockingMaterial::SetupResources()
 {
-	LoadDefinitions();
-	RebuildDataTextures();
+	knitFine = LoadKnitNormalFile("Data/Shaders/Stocking/StockingKnit.png");
+	knitCoarse = LoadKnitNormalFile("Data/Shaders/Stocking/StockingKnitCoarse.png");
+	ReloadDefinitions();
+	RefreshCustomNormals();
+	logger::info("[StockingMaterial] built-in knit fine={} coarse={}", knitFine != nullptr, knitCoarse != nullptr);
 }
 
 void StockingMaterial::PostPostLoad()
@@ -135,6 +534,7 @@ void StockingMaterial::LoadDefinitions()
 			stream >> config;
 
 			StockingDefinition def;
+			def.sourceFile = entry.path().string();
 			def.name = config.value("name", entry.path().stem().string());
 			def.textures = config.value("textures", std::vector<std::string>{});
 			def.glossiness = config.value("glossiness", def.glossiness);
@@ -145,6 +545,15 @@ void StockingMaterial::LoadDefinitions()
 			def.fiberRotation = config.value("fiberRotation", def.fiberRotation);
 			def.knitStrength = config.value("knitStrength", def.knitStrength);
 			def.knitShading = config.value("knitShading", def.knitShading);
+			def.knitScale = config.value("knitScale", def.knitScale);
+			def.knitRotation = config.value("knitRotation", def.knitRotation);
+			def.knitSpace = config.value("knitSpace", def.knitSpace);
+			def.knitRepeatMm = config.value("knitRepeatMm", def.knitRepeatMm);
+			def.knitTexture = config.value("knitTexture", def.knitTexture);
+			def.knitCustomPath = config.value("knitCustomPath", def.knitCustomPath);
+			def.knitRibWidthMm = config.value("knitRibWidthMm", def.knitRibWidthMm);
+			def.knitTargetStd = config.value("knitTargetStd", def.knitTargetStd);
+			def.knitFlipY = config.value("knitFlipY", def.knitFlipY);
 			def.tintHue = config.value("tintHue", def.tintHue);
 			def.tintSaturation = config.value("tintSaturation", def.tintSaturation);
 			def.tintOverride = config.value("tintOverride", def.tintOverride);
@@ -187,16 +596,7 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 		return nullptr;
 	}
 
-	const float values[8][4] = {
-		{ a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight },
-		{ a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading },
-		{ a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.tintValue },
-		{ a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness },
-		{ a_definition.baseColorMult, 0.0f, 0.0f, 0.0f },
-		{ 0.0f, 0.0f, 0.0f, 0.0f },
-		{ 0.0f, 0.0f, 0.0f, 0.0f },
-		{ 0.0f, 0.0f, 0.0f, 0.0f }
-	};
+	const auto values = MakeStockingParams(a_definition);
 
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = 8;
@@ -209,7 +609,7 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
 	D3D11_SUBRESOURCE_DATA data{};
-	data.pSysMem = values;
+	data.pSysMem = values.data();
 	data.SysMemPitch = sizeof(float) * 4 * 8;
 
 	ID3D11Texture2D* texture = nullptr;
@@ -233,6 +633,18 @@ void StockingMaterial::RebuildDataTextures()
 	for (auto& def : definitions) {
 		def.dataTexture = CreateDataTexture(def);
 	}
+}
+
+bool StockingMaterial::ReloadDefinitions()
+{
+	LoadDefinitions();
+	for (auto& def : definitions) {
+		if (def.knitTexture >= 1.5f && !def.knitCustomPath.empty()) {
+			LoadCustomKnit(def);
+		}
+	}
+	RebuildDataTextures();
+	return loadedDefinitions;
 }
 
 const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const
@@ -281,21 +693,289 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 	return converted;
 }
 
+bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) const
+{
+	json config;
+	config["name"] = a_definition.name;
+	config["textures"] = a_definition.textures;
+	config["glossiness"] = a_definition.glossiness;
+	config["specularMult"] = a_definition.specularMult;
+	config["anisotropy"] = a_definition.anisotropy;
+	config["fineWeight"] = a_definition.fineWeight;
+	config["normalStrength"] = a_definition.normalStrength;
+	config["fiberRotation"] = a_definition.fiberRotation;
+	config["knitStrength"] = a_definition.knitStrength;
+	config["knitShading"] = a_definition.knitShading;
+	config["knitScale"] = a_definition.knitScale;
+	config["knitRotation"] = a_definition.knitRotation;
+	config["knitSpace"] = a_definition.knitSpace;
+	config["knitRepeatMm"] = a_definition.knitRepeatMm;
+	config["knitTexture"] = a_definition.knitTexture;
+	config["knitCustomPath"] = a_definition.knitCustomPath;
+	config["knitRibWidthMm"] = a_definition.knitRibWidthMm;
+	config["knitTargetStd"] = a_definition.knitTargetStd;
+	config["knitFlipY"] = a_definition.knitFlipY;
+	config["tintHue"] = a_definition.tintHue;
+	config["tintSaturation"] = a_definition.tintSaturation;
+	config["tintOverride"] = a_definition.tintOverride;
+	config["tintValue"] = a_definition.tintValue;
+	config["tintMode"] = a_definition.tintMode;
+	config["tintKeepShading"] = a_definition.tintKeepShading;
+	config["tintSpecularTint"] = a_definition.tintSpecularTint;
+	config["tintThickness"] = a_definition.tintThickness;
+	config["baseColorMult"] = a_definition.baseColorMult;
+
+	std::filesystem::path path(a_definition.sourceFile);
+	if (path.empty()) {
+		path = std::filesystem::path("Data") / "StockingMaterials" / (a_definition.name + ".json");
+	}
+	std::error_code ec;
+	std::filesystem::create_directories(path.parent_path(), ec);
+
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	if (!out) {
+		return false;
+	}
+	const std::string text = config.dump(2);
+	out.write(text.data(), static_cast<std::streamsize>(text.size()));
+	return out.good();
+}
+
 void StockingMaterial::DrawSettings()
 {
-	Util::SectionCard card("##StockingMaterialDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.definitions", "Material Definitions"));
+	if (!customNormalsScanned) {
+		RefreshCustomNormals();
+	}
+
+	Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.definitions", "Material Definitions"));
 
 	ImGui::TextWrapped("%s", status.c_str());
-	if (ImGui::Button(T("feature.stocking_material.reload", "Reload definitions"))) {
-		SetupResources();
+	if (ImGui::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
+		ReloadDefinitions();
 	}
+	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads Data\\StockingMaterials\\*.json. Each definition matches one or more diffuse texture paths."), false);
 
 	if (definitions.empty()) {
 		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No definitions loaded."));
 		return;
 	}
 
-	for (const auto& def : definitions) {
-		ImGui::BulletText("%s", def.name.c_str());
+	for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
+		ImGui::PushID(i);
+		if (Util::TableRowSelectable(definitions[i].name.c_str(), selectedDefinition == i, 0)) {
+			selectedDefinition = i;
+		}
+		ImGui::PopID();
+	}
+	selectedDefinition = std::clamp(selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+	StockingDefinition& def = definitions[selectedDefinition];
+
+	ImGui::TextDisabled("%s", def.textures.empty() ? "" : def.textures.front().c_str());
+
+	// ------------------------------------------------------------------ fabric
+	{
+		Util::SectionCard card("##StockingLook", ICON_TI_SUN, T("feature.stocking_material.look", "Fabric"));
+		Util::SettingColumns columns("##StockingLookColumns");
+
+		const char* glossLabel = T("feature.stocking_material.glossiness", "Glossiness");
+		Util::FitNextItemWithLabel(glossLabel);
+		ImGui::SliderFloat(glossLabel, &def.glossiness, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.glossiness_hint", "Controls the width of the highlight band."));
+
+		const char* specLabel = T("feature.stocking_material.specular_mult", "Specular Multiplier");
+		Util::FitNextItemWithLabel(specLabel);
+		ImGui::SliderFloat(specLabel, &def.specularMult, 0.0f, 20.0f, "%.2f");
+
+		columns.Next();
+
+		const char* anisoLabel = T("feature.stocking_material.anisotropy", "Anisotropy");
+		Util::FitNextItemWithLabel(anisoLabel);
+		ImGui::SliderFloat(anisoLabel, &def.anisotropy, 0.0f, 1.0f, "%.2f");
+
+		const char* fineLabel = T("feature.stocking_material.fine_weight", "Fine Lobe Weight");
+		Util::FitNextItemWithLabel(fineLabel);
+		ImGui::SliderFloat(fineLabel, &def.fineWeight, 0.0f, 1.0f, "%.2f");
+
+		columns.Next();
+
+		const char* normalLabel = T("feature.stocking_material.normal_strength", "Normal Map Strength");
+		Util::FitNextItemWithLabel(normalLabel);
+		ImGui::SliderFloat(normalLabel, &def.normalStrength, 0.0f, 1.0f, "%.2f");
+
+		const char* fiberLabel = T("feature.stocking_material.fiber_rotation", "Fibre Rotation");
+		Util::FitNextItemWithLabel(fiberLabel);
+		ImGui::SliderFloat(fiberLabel, &def.fiberRotation, -180.0f, 180.0f, "%.0f°");
+
+		const char* baseLabel = T("feature.stocking_material.base_color_mult", "Base Color Multiplier");
+		Util::FitNextItemWithLabel(baseLabel);
+		ImGui::SliderFloat(baseLabel, &def.baseColorMult, 0.0f, 10.0f, "%.2f");
+	}
+
+	// ------------------------------------------------------------------ knit
+	{
+		Util::SectionCard card("##StockingKnit", ICON_TI_REFRESH, T("feature.stocking_material.knit", "Weave Normal"));
+		Util::SettingColumns columns("##StockingKnitColumns");
+
+		const char* strengthLabel = T("feature.stocking_material.knit_strength", "Weave Normal Strength");
+		Util::FitNextItemWithLabel(strengthLabel);
+		ImGui::SliderFloat(strengthLabel, &def.knitStrength, 0.0f, 1.0f, "%.2f");
+
+		const char* shadingLabel = T("feature.stocking_material.knit_shading", "Thread Shading");
+		Util::FitNextItemWithLabel(shadingLabel);
+		ImGui::SliderFloat(shadingLabel, &def.knitShading, 0.0f, 1.0f, "%.2f");
+
+		columns.Next();
+
+		int knitTextureIndex = std::clamp(static_cast<int>(def.knitTexture), 0, 2);
+		const char* knitTextureLabels[3] = {
+			T("feature.stocking_material.knit_fine", "Cotton Jersey"),
+			T("feature.stocking_material.knit_coarse", "Coarse Rib"),
+			T("feature.stocking_material.knit_custom", "Custom")
+		};
+		Util::SegmentedControl("##StockingKnitSource", knitTextureLabels, 3, knitTextureIndex);
+		def.knitTexture = static_cast<float>(knitTextureIndex);
+
+		if (knitTextureIndex == 2) {
+			const std::filesystem::path folder = kKnitCustomFolder;
+			const std::filesystem::path current = def.knitCustomPath.empty() ? folder : std::filesystem::path(Utf8ToWide(def.knitCustomPath));
+			const std::string currentName = WideToUtf8(current.filename().wstring());
+			ImGui::TextDisabled("%s", T("feature.stocking_material.knit_folder", "Data\\Shaders\\Stocking\\Custom"));
+			if (ImGui::BeginCombo("##StockingKnitCustom", currentName.empty() ? "<none>" : currentName.c_str())) {
+				for (const auto& file : customNormals) {
+					const bool selected = file == currentName;
+					if (ImGui::Selectable(file.c_str(), selected)) {
+						def.knitCustomPath = "Data/Shaders/Stocking/Custom/" + file;
+						LoadCustomKnit(def);
+					}
+					if (selected) {
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
+			if (ImGui::Button(T("feature.stocking_material.knit_rescan", "Rescan folder"))) {
+				RefreshCustomNormals();
+			}
+		}
+
+		columns.Next();
+
+		const char* scaleLabel = T("feature.stocking_material.knit_scale", "UV Tiling");
+		Util::FitNextItemWithLabel(scaleLabel);
+		ImGui::SliderFloat(scaleLabel, &def.knitScale, 0.01f, 10.0f, "%.3f");
+
+		const char* rotationLabel = T("feature.stocking_material.knit_rotation", "Weave Rotation");
+		Util::FitNextItemWithLabel(rotationLabel);
+		ImGui::SliderFloat(rotationLabel, &def.knitRotation, -180.0f, 180.0f, "%.0f°");
+
+		int spaceIndex = def.knitSpace > 0.5f ? 1 : 0;
+		const char* spaceLabels[2] = {
+			T("feature.stocking_material.knit_space_uv", "UV Space"),
+			T("feature.stocking_material.knit_space_body", "Body Space")
+		};
+		Util::SegmentedControl("##StockingKnitSpace", spaceLabels, 2, spaceIndex);
+		def.knitSpace = static_cast<float>(spaceIndex);
+
+		if (def.knitSpace > 0.5f) {
+			const char* repeatLabel = T("feature.stocking_material.knit_repeat", "Body Repeat (mm)");
+			Util::FitNextItemWithLabel(repeatLabel);
+			ImGui::SliderFloat(repeatLabel, &def.knitRepeatMm, 5.0f, 1000.0f, "%.1f mm");
+
+			const char* ribLabel = T("feature.stocking_material.knit_rib_width", "Rib Width (mm)");
+			Util::FitNextItemWithLabel(ribLabel);
+			ImGui::SliderFloat(ribLabel, &def.knitRibWidthMm, 1.0f, 100.0f, "%.1f mm");
+
+			if (ImGui::Button(T("feature.stocking_material.knit_from_rib", "Set repeat from rib width"))) {
+				if (def.knitPeriodTexels > 0.0f && def.knitTextureWidth > 0) {
+					const float repeatMm = def.knitRibWidthMm * static_cast<float>(def.knitTextureWidth) / def.knitPeriodTexels;
+					def.knitRepeatMm = std::clamp(repeatMm, 5.0f, 5000.0f);
+					saveStatus = std::format("body repeat set to {:.1f} mm", def.knitRepeatMm);
+					saveStatusOk = true;
+				} else {
+					saveStatus = "no measured period - load a periodic custom normal first";
+					saveStatusOk = false;
+				}
+			}
+			Util::SettingHint(T("feature.stocking_material.knit_physical_hint", "Body space samples the weave in millimetres, independent of the garment UVs."));
+		}
+
+		const char* targetLabel = T("feature.stocking_material.knit_target_std", "Normal Target Strength");
+		Util::FitNextItemWithLabel(targetLabel);
+		if (ImGui::SliderFloat(targetLabel, &def.knitTargetStd, 0.02f, 1.0f, "%.3f")) {
+			LoadCustomKnit(def);
+		}
+
+		if (ImGui::Checkbox(T("feature.stocking_material.knit_flip_y", "Flip Y (OpenGL normals)"), &def.knitFlipY)) {
+			LoadCustomKnit(def);
+		}
+	}
+
+	// ------------------------------------------------------------------ tint
+	{
+		Util::SectionCard card("##StockingTint", ICON_TI_BULB, T("feature.stocking_material.tint", "Tinting"));
+		Util::SettingColumns columns("##StockingTintColumns");
+
+		int tintModeIndex = std::clamp(static_cast<int>(def.tintMode), 0, 2);
+		const char* tintModeLabels[3] = {
+			T("feature.stocking_material.tint_mode_clip", "Clip"),
+			T("feature.stocking_material.tint_mode_thickness", "Thickness"),
+			T("feature.stocking_material.tint_mode_multiply", "Multiply")
+		};
+		Util::SegmentedControl("##StockingTintMode", tintModeLabels, 3, tintModeIndex);
+		def.tintMode = static_cast<float>(tintModeIndex);
+
+		const char* coverageLabel = T("feature.stocking_material.tint_coverage", "Coverage");
+		Util::FitNextItemWithLabel(coverageLabel);
+		ImGui::SliderFloat(coverageLabel, &def.tintOverride, 0.0f, 1.0f, "%.2f");
+
+		const char* hueLabel = T("feature.stocking_material.tint_hue", "Hue");
+		Util::FitNextItemWithLabel(hueLabel);
+		ImGui::SliderFloat(hueLabel, &def.tintHue, -180.0f, 180.0f, "%.0f°");
+
+		columns.Next();
+
+		const char* saturationLabel = T("feature.stocking_material.tint_saturation", "Saturation");
+		Util::FitNextItemWithLabel(saturationLabel);
+		ImGui::SliderFloat(saturationLabel, &def.tintSaturation, 0.0f, 2.0f, "%.2f");
+
+		const char* valueLabel = T("feature.stocking_material.tint_value", "Value");
+		Util::FitNextItemWithLabel(valueLabel);
+		ImGui::SliderFloat(valueLabel, &def.tintValue, 0.0f, 1.0f, "%.2f");
+
+		const char* keepShadingLabel = T("feature.stocking_material.tint_keep_shading", "Keep Fabric Shading");
+		Util::FitNextItemWithLabel(keepShadingLabel);
+		ImGui::SliderFloat(keepShadingLabel, &def.tintKeepShading, 0.0f, 1.0f, "%.2f");
+
+		columns.Next();
+
+		const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Tint");
+		Util::FitNextItemWithLabel(specularTintLabel);
+		ImGui::SliderFloat(specularTintLabel, &def.tintSpecularTint, 0.0f, 1.0f, "%.2f");
+
+		const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
+		Util::FitNextItemWithLabel(thicknessLabel);
+		ImGui::SliderFloat(thicknessLabel, &def.tintThickness, 0.0f, 2.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
+	}
+
+	// ------------------------------------------------------------------ save
+	{
+		Util::SectionCard card("##StockingSave", ICON_TI_DEVICE_FLOPPY, T("feature.stocking_material.save", "Save"));
+		if (ImGui::Button(T("feature.stocking_material.save_button", "Save definition"))) {
+			const bool ok = SaveDefinition(def);
+			saveStatus = ok ? std::format("saved {}", std::filesystem::path(def.sourceFile).filename().string()) : "save FAILED";
+			saveStatusOk = ok;
+		}
+		if (!saveStatus.empty()) {
+			Util::StatusBanner(saveStatusOk ? ICON_TI_CHECK : ICON_TI_ALERT_TRIANGLE, saveStatus.c_str(),
+				saveStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+		}
+	}
+
+	// Live update: only re-upload the small data texture when a slider actually changed something.
+	const auto values = MakeStockingParams(def);
+	if (values != def.dataSnapshot || !def.dataTexture) {
+		def.dataTexture = CreateDataTexture(def);
+		def.dataSnapshot = values;
 	}
 }
