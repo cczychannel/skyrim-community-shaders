@@ -19,8 +19,10 @@
 //   texel 4: AO strength, tint colour brightness (HSB value), emission strength, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
 //   texel 6: highlight hue (0..1 turns), reserved, reserved, reserved
-Texture2D<float4> TexStockingParams : register(t124);
-Texture2D<float4> TexStockingKnit : register(t125);
+// t104/t107 are unused by other lighting-shader features (t124 is used by LandscapeSeams
+// and t125-t127 by ViewAtmosphere, which caused a shader-compile register collision).
+Texture2D<float4> TexStockingParams : register(t104);
+Texture2D<float4> TexStockingKnit : register(t107);
 
 namespace Stocking
 {

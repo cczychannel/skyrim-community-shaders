@@ -411,13 +411,13 @@ namespace
 						if (const auto* def = feature.FindDefinition(base)) {
 						if (def->dataTexture) {
 							ID3D11ShaderResourceView* srv = def->dataTexture->srv.get();
-							globals::d3d::context->PSSetShaderResources(124, 1, &srv);
+							globals::d3d::context->PSSetShaderResources(104, 1, &srv);
 						}
 
 						const Texture2D* knit = def->knitCustom ? def->knitCustom.get() : feature.knitNeutral.get();
 						if (knit) {
 							ID3D11ShaderResourceView* knitSrv = knit->srv.get();
-							globals::d3d::context->PSSetShaderResources(125, 1, &knitSrv);
+							globals::d3d::context->PSSetShaderResources(107, 1, &knitSrv);
 						}
 					}
 					}
@@ -640,7 +640,7 @@ void StockingMaterial::RefreshCustomNormals()
 void StockingMaterial::SetupResources()
 {
 	// Built-in test weaves were removed; only per-definition custom weave normals remain.
-	// A 1x1 neutral normal keeps t125 defined when a definition has no custom weave.
+	// A 1x1 neutral normal keeps t107 defined when a definition has no custom weave.
 	knitNeutral.reset();
 	if (auto* device = globals::d3d::device) {
 		const std::uint8_t pixel[4] = { 128, 128, 255, 0 };  // alpha = AO mask (0 = no occlusion)
