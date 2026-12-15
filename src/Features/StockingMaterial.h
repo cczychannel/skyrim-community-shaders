@@ -42,7 +42,6 @@ struct StockingDefinition
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
-	float baseColorMult = 1.0f;
 	float emission = 0.0f;         // self-illumination strength
 
 	// knit / weave normal

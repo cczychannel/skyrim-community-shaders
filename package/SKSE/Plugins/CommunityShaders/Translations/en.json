@@ -4258,7 +4258,6 @@
     "feature.sss.thickness": "Thickness",
     "feature.sss.thickness_tooltip": "Blur radius relative to depth.",
     "feature.stocking_material.anisotropy": "Anisotropy",
-    "feature.stocking_material.base_color_mult": "Base Color Multiplier",
     "feature.stocking_material.definitions": "Material Definitions",
     "feature.stocking_material.description": "A fabric material type parallel to the native lighting materials, with anisotropic highlights driven by per-material definitions.",
     "feature.stocking_material.emission": "Emission",

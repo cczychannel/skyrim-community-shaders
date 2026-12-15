@@ -16,7 +16,7 @@
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, unused
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: base color mult, tint colour brightness (HSB value), emission strength, unused
+//   texel 4: unused, tint colour brightness (HSB value), emission strength, unused
 //   texel 5: knit scale, knit rotation (deg)
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
@@ -64,22 +64,24 @@ namespace Stocking
 		// colour slider runs, so hue/saturation/brightness can only change colour, never translucency.
 		const float fabricLuma = saturate(dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722)) * 2.0);
 
-		// Saturation around the luminance axis.
-		const float luma = dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722));
-		float3 tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
-
-		// Hue: Rodrigues rotation around the grey axis, preserves luminance.
-		const float hueAngle = radians(params2.x * 360.0);
-		const float3 greyAxis = float3(0.57735027, 0.57735027, 0.57735027);
-		const float hueCos = cos(hueAngle);
-		const float hueSin = sin(hueAngle);
-		tint = tint * hueCos + cross(greyAxis, tint) * hueSin + greyAxis * dot(greyAxis, tint) * (1.0 - hueCos);
-
+		// Coverage is the master switch for every added colour: at Coverage=0 the fabric keeps
+		// its original colour, and hue/saturation do not touch it either.
 		const float coverage = saturate(params2.z);
+		float3 tint = a_material.BaseColor;
 		if (coverage > 0.0) {
+			// Saturation around the luminance axis.
+			const float luma = dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722));
+			tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
+
+			// Hue: Rodrigues rotation around the grey axis, preserves luminance.
+			const float hueAngle = radians(params2.x * 360.0);
+			const float3 greyAxis = float3(0.57735027, 0.57735027, 0.57735027);
+			const float hueCos = cos(hueAngle);
+			const float hueSin = sin(hueAngle);
+			tint = tint * hueCos + cross(greyAxis, tint) * hueSin + greyAxis * dot(greyAxis, tint) * (1.0 - hueCos);
+
 			const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-			// Coverage is the master switch for every added colour. H/S/B describe the exact
-			// tint colour only (HSB, all 0..1).
+			// H/S/B describe the exact tint colour only (HSB, all 0..1).
 			const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 			if (params3.x > 1.5) {
 				tint = lerp(tint, target, coverage);
@@ -90,9 +92,7 @@ namespace Stocking
 			}
 		}
 
-		// Base Color Multiplier scales the diffuse output; the tint colour itself was already built
-		// from tint hue/saturation/colour brightness above.
-		a_material.BaseColor = max(tint, 0.0) * params4.x;
+		a_material.BaseColor = max(tint, 0.0);
 	}
 
 	void DirectLight(out DirectLightingOutput a_output, DirectContext a_context, MaterialProperties a_material, float3x3 a_tbnTr, float2 a_uv)

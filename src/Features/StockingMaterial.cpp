@@ -338,7 +338,7 @@ namespace
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, 0.0f,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
-			a_definition.baseColorMult, a_definition.tintColorValue, a_definition.emission, 0.0f,
+			0.0f, a_definition.tintColorValue, a_definition.emission, 0.0f,
 			a_definition.knitScale, a_definition.knitRotation, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
@@ -706,7 +706,6 @@ void StockingMaterial::LoadDefinitions()
 			def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 			def.tintThickness = config.value("tintThickness", def.tintThickness);
-			def.baseColorMult = config.value("baseColorMult", def.baseColorMult);
 			def.emission = std::max(config.value("emission", def.emission), 0.0f);
 
 			for (auto& texture : def.textures) {
@@ -912,7 +911,6 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["tintKeepShading"] = a_definition.tintKeepShading;
 	config["tintSpecularTint"] = a_definition.tintSpecularTint;
 	config["tintThickness"] = a_definition.tintThickness;
-	config["baseColorMult"] = a_definition.baseColorMult;
 	config["emission"] = a_definition.emission;
 
 	std::filesystem::path path(a_definition.sourceFile);
@@ -1102,10 +1100,6 @@ void StockingMaterial::DrawSettings()
 		Util::FitNextItemWithLabel(thicknessLabel);
 		ImGui::SliderFloat(thicknessLabel, &def.tintThickness, 0.0f, 2.0f, "%.2f");
 		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
-
-		const char* baseLabel = T("feature.stocking_material.base_color_mult", "Base Color Multiplier");
-		Util::FitNextItemWithLabel(baseLabel);
-		ImGui::SliderFloat(baseLabel, &def.baseColorMult, 0.0f, 10.0f, "%.2f");
 
 		const char* emissionLabel = T("feature.stocking_material.emission", "Emission");
 		Util::FitNextItemWithLabel(emissionLabel);
