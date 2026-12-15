@@ -34,15 +34,16 @@ struct StockingDefinition
 	float knitStrength = 0.0f;
 	float knitShading = 0.0f;
 
-	float tintHue = 0.0f;
-	float tintSaturation = 1.0f;
+	float tintHue = 0.0f;         // HSB hue 0..1 (0 red, 1/3 green, 2/3 blue)
+	float tintSaturation = 1.0f;  // HSB saturation 0..1
 	float tintOverride = 0.0f;
-	float tintColorValue = 1.0f;  // HSV value of the tint colour (colour brightness)
+	float tintColorValue = 1.0f;  // HSB brightness (value) of the tint colour, 0..1
 	float tintMode = 0.0f;
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
 	float baseColorMult = 1.0f;
+	float emission = 0.0f;         // self-illumination strength
 
 	// knit / weave normal
 	float knitScale = 0.2f;

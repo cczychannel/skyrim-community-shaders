@@ -14,9 +14,9 @@
 // definition (8 x 1 RGBA32F, sampled at the texel centres):
 //   texel 0: glossiness (0..1), specular mult, anisotropy, fine weight
 //   texel 1: normal strength, fibre rotation (deg), knit strength, knit shading
-//   texel 2: tint hue (deg), tint saturation, tint coverage, unused
+//   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, unused
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: base color mult, tint colour brightness (HSV value)
+//   texel 4: base color mult, tint colour brightness (HSB value), emission strength, unused
 //   texel 5: knit scale, knit rotation (deg)
 Texture2D<float4> TexStockingParams : register(t124);
 Texture2D<float4> TexStockingKnit : register(t125);
@@ -69,7 +69,7 @@ namespace Stocking
 		float3 tint = lerp(luma.xxx, a_material.BaseColor, params2.y);
 
 		// Hue: Rodrigues rotation around the grey axis, preserves luminance.
-		const float hueAngle = radians(params2.x);
+		const float hueAngle = radians(params2.x * 360.0);
 		const float3 greyAxis = float3(0.57735027, 0.57735027, 0.57735027);
 		const float hueCos = cos(hueAngle);
 		const float hueSin = sin(hueAngle);
@@ -77,11 +77,10 @@ namespace Stocking
 
 		const float coverage = saturate(params2.z);
 		if (coverage > 0.0) {
-			const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-			// Coverage is the master switch for every added colour. Brightness only scales the
-			// colour, with a floor so Coverage still shows a visible tint when Brightness is 0.
-			const float tintBrightness = lerp(0.25, 1.0, saturate(params4.y));
-			const float3 target = tintBrightness * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
+			const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+			// Coverage is the master switch for every added colour. H/S/B describe the exact
+			// tint colour only (HSB, all 0..1).
+			const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 			if (params3.x > 1.5) {
 				tint = lerp(tint, target, coverage);
 			} else {
@@ -203,9 +202,9 @@ namespace Stocking
 
 		// Tint follow-through: the highlight follows the hue, and Thickness mode darkens the
 		// grazing parts (Beer-Lambert absorption).
-		const float3 hueUnit = saturate(abs(frac(params2.x / 360.0 + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-		// Same Colour brightness mapping as ApplyBaseColor (floor 0.25 so Coverage always shows).
-		const float3 target = lerp(0.25, 1.0, saturate(params4.y)) * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
+		const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+		// Same HSB target colour as ApplyBaseColor.
+		const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 		const float coverage = saturate(params2.z);
 
 		if (coverage > 0.0 && params3.z > 0.0) {
@@ -213,18 +212,23 @@ namespace Stocking
 			a_output.transmission *= specTint;
 		}
 
-		// Thickness mode densifies the fabric towards the silhouette. Its absorption is deliberately
-		// a fixed neutral value (the old black-tint depth), not derived from the tint colour: colour
-		// sliders must not be able to change the model's own transparency / thickness cue.
+		// Thickness mode follows the stocking colour: denser/grazing parts deepen toward the
+		// HSB tint colour (same absorption as v15). Coverage is the master switch that enables it.
 		if (coverage > 0.0 && params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
 			const float ndv = saturate(dot(Nspec, V));
 			const float path = saturate((1.0 / max(ndv, 0.35) - 1.0) * 0.8) * params3.w;
-			const float3 absorb = float3(4.712389, 4.712389, 4.712389);  // -log(0.02) + 0.8
+			const float3 absorb = -log(max(target, 0.02)) + 0.8;
 			const float3 depth = exp(-absorb * path * 2.0);
 			a_output.diffuse *= depth;
 			a_output.specular *= depth;
 			a_output.transmission *= depth;
 		}
+	}
+
+	/** @brief Self-illumination (the emission slider) of the tinted fabric colour. */
+	float3 Emission(MaterialProperties a_material)
+	{
+		return a_material.BaseColor * max(Param(4).z, 0.0);
 	}
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)

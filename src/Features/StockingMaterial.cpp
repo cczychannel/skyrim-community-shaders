@@ -338,7 +338,7 @@ namespace
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, 0.0f,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
-			a_definition.baseColorMult, a_definition.tintColorValue, 0.0f, 0.0f,
+			a_definition.baseColorMult, a_definition.tintColorValue, a_definition.emission, 0.0f,
 			a_definition.knitScale, a_definition.knitRotation, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
@@ -687,7 +687,12 @@ void StockingMaterial::LoadDefinitions()
 			def.knitCustomPath = config.value("knitCustomPath", def.knitCustomPath);
 			def.knitTargetStd = config.value("knitTargetStd", def.knitTargetStd);
 			def.knitFlipY = config.value("knitFlipY", def.knitFlipY);
+			const bool hsb01 = config.value("hsb01", false);
 			def.tintHue = config.value("tintHue", def.tintHue);
+			if (!hsb01) {
+				def.tintHue /= 360.0f;  // legacy definitions stored hue in degrees (-180..180)
+			}
+			def.tintHue -= std::floor(def.tintHue);  // wrap into 0..1 turns
 			def.tintSaturation = std::clamp(config.value("tintSaturation", def.tintSaturation), 0.0f, 1.0f);
 			def.tintOverride = config.value("tintOverride", def.tintOverride);
 			if (config.contains("tintColorValue")) {
@@ -702,6 +707,7 @@ void StockingMaterial::LoadDefinitions()
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 			def.tintThickness = config.value("tintThickness", def.tintThickness);
 			def.baseColorMult = config.value("baseColorMult", def.baseColorMult);
+			def.emission = std::max(config.value("emission", def.emission), 0.0f);
 
 			for (auto& texture : def.textures) {
 				texture = NormalizeTexturePath(texture);
@@ -897,6 +903,7 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["knitCustomPath"] = a_definition.knitCustomPath;
 	config["knitTargetStd"] = a_definition.knitTargetStd;
 	config["knitFlipY"] = a_definition.knitFlipY;
+	config["hsb01"] = true;
 	config["tintHue"] = a_definition.tintHue;
 	config["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
 	config["tintOverride"] = a_definition.tintOverride;
@@ -906,6 +913,7 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["tintSpecularTint"] = a_definition.tintSpecularTint;
 	config["tintThickness"] = a_definition.tintThickness;
 	config["baseColorMult"] = a_definition.baseColorMult;
+	config["emission"] = a_definition.emission;
 
 	std::filesystem::path path(a_definition.sourceFile);
 	if (path.empty()) {
@@ -1067,7 +1075,7 @@ void StockingMaterial::DrawSettings()
 
 		const char* hueLabel = T("feature.stocking_material.tint_hue", "Hue");
 		Util::FitNextItemWithLabel(hueLabel);
-		ImGui::SliderFloat(hueLabel, &def.tintHue, -180.0f, 180.0f, "%.0f°");
+		ImGui::SliderFloat(hueLabel, &def.tintHue, 0.0f, 1.0f, "%.2f");
 
 		columns.Next();
 
@@ -1078,7 +1086,7 @@ void StockingMaterial::DrawSettings()
 		const char* colourValueLabel = T("feature.stocking_material.tint_color_value", "Brightness");
 		Util::FitNextItemWithLabel(colourValueLabel);
 		ImGui::SliderFloat(colourValueLabel, &def.tintColorValue, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "Brightness of the tint colour (HSV value). Coverage turns the colour on; 0 still shows a dim colour, 1 is full."), false);
+		Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "HSB brightness of the tint colour: 0 = black, 1 = full. Coverage decides whether the colour is applied."), false);
 
 		const char* keepShadingLabel = T("feature.stocking_material.tint_keep_shading", "Keep Fabric Shading");
 		Util::FitNextItemWithLabel(keepShadingLabel);
@@ -1098,6 +1106,11 @@ void StockingMaterial::DrawSettings()
 		const char* baseLabel = T("feature.stocking_material.base_color_mult", "Base Color Multiplier");
 		Util::FitNextItemWithLabel(baseLabel);
 		ImGui::SliderFloat(baseLabel, &def.baseColorMult, 0.0f, 10.0f, "%.2f");
+
+		const char* emissionLabel = T("feature.stocking_material.emission", "Emission");
+		Util::FitNextItemWithLabel(emissionLabel);
+		ImGui::SliderFloat(emissionLabel, &def.emission, 0.0f, 2.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.emission_hint", "Self-illumination added on top of the lighting, using the tinted fabric colour (0 = off)."), false);
 	}
 
 	// ------------------------------------------------------------------ save
