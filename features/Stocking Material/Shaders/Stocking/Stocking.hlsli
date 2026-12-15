@@ -205,23 +205,23 @@ namespace Stocking
 		const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
 		// Same HSB target colour as ApplyBaseColor.
 		const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
-		const float coverage = saturate(params2.z);
 
-		if (coverage > 0.0 && params3.z > 0.0) {
-			const float3 specTint = lerp(float3(1.0, 1.0, 1.0), max(target, 0.02), saturate(params3.z) * coverage);
+		// Highlight tint is independent of Coverage and Thickness: the highlight colour is
+		// only controlled by Tint Highlight (and the HSB colour it points at).
+		if (params3.z > 0.0) {
+			const float3 specTint = lerp(float3(1.0, 1.0, 1.0), max(target, 0.02), saturate(params3.z));
 			a_output.transmission *= specTint;
 		}
 
 		// Thickness mode follows the stocking colour: denser/grazing parts deepen toward the
-		// HSB tint colour (same absorption as v15). Coverage is the master switch that enables it.
-		if (coverage > 0.0 && params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
+		// HSB tint colour (same absorption as v15). It works independently of Coverage and only
+		// deepens the diffuse fabric colour; the highlight colour/material is left untouched.
+		if (params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
 			const float ndv = saturate(dot(Nspec, V));
 			const float path = saturate((1.0 / max(ndv, 0.35) - 1.0) * 0.8) * params3.w;
 			const float3 absorb = -log(max(target, 0.02)) + 0.8;
 			const float3 depth = exp(-absorb * path * 2.0);
 			a_output.diffuse *= depth;
-			a_output.specular *= depth;
-			a_output.transmission *= depth;
 		}
 	}
 
