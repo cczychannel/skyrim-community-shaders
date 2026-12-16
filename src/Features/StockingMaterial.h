@@ -106,8 +106,9 @@ public:
 	/** @brief Finds a preset by its stable id. */
 	const StockingDefinition* FindPreset(const std::string& a_id) const;
 	const StockingDefinition* FindExportedPreset(const std::string& a_id) const;
-	bool ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const;
-	bool LoadExportedBindings();
+	bool SaveExportDocument(const std::string& a_documentId, bool a_exportTextures, std::string& a_outPath, std::size_t& a_outMarkerCount) const;
+	void RefreshExportDocuments(bool a_reloadApplied = true);
+	bool LoadExportDocument(const std::string& a_documentId);
 	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
 	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
@@ -123,10 +124,17 @@ public:
 
 	std::vector<StockingDefinition> definitions;  // active equipment entries
 	std::vector<StockingDefinition> presets;      // pure parameter presets
-	std::vector<StockingDefinition> exportedEquipment;  // runtime bindings loaded from export
+	std::vector<StockingDefinition> exportedEquipment;  // runtime bindings loaded from the applied export document
 	std::vector<StockingDefinition> exportedPresets;
 	std::unordered_map<std::string, std::size_t> exportedByTexture;
 	bool exportedBindingsLoaded = false;
+	struct ExportDocumentInfo
+	{
+		std::string id;
+		std::string name;
+	};
+	std::vector<ExportDocumentInfo> exportDocuments;
+	int selectedExportDocument = -1;
 	std::unordered_map<std::string, std::size_t> byTexture;
 	std::string status;
 	bool loadedDefinitions = false;
@@ -140,6 +148,7 @@ public:
 		int selectedDefinition = 0;
 		int selectedPreset = 0;
 		bool previewMode = true;  // true = live Preview (persistent), false = Replacement + Runtime
+		std::string appliedExportDocument;  // export document id currently applied to runtime
 	} settings;
 
 	// UI state
@@ -188,4 +197,6 @@ private:
 	int CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
 	void RefreshCustomNormals();
+	void ClearExportedRuntimeState();
+	std::string NextExportDocumentId() const;
 };

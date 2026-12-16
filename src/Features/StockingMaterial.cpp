@@ -31,7 +31,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	StockingMaterial::Settings,
 	selectedDefinition,
 	selectedPreset,
-	previewMode)
+	previewMode,
+	appliedExportDocument)
 
 namespace
 {
@@ -409,8 +410,7 @@ namespace
 			}
 
 			auto& feature = globals::features::stockingMaterial;
-			const bool runtimeBindingsOnly = !feature.previewActive && feature.exportedBindingsLoaded;
-			if (!feature.loaded || (!feature.loadedDefinitions && !runtimeBindingsOnly)) {
+			if (!feature.loaded || !feature.exportedBindingsLoaded) {
 				return renderPasses;
 			}
 
@@ -573,8 +573,7 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			const bool runtimeBindingsOnly = !feature.previewActive && feature.exportedBindingsLoaded;
-			if (feature.loaded && (feature.loadedDefinitions || runtimeBindingsOnly) && a_pass && a_pass->shaderProperty) {
+			if (feature.loaded && feature.exportedBindingsLoaded && a_pass && a_pass->shaderProperty) {
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
@@ -863,8 +862,8 @@ void StockingMaterial::LoadSettings(json& o_json)
 	if (!definitions.empty()) {
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 		RebuildDataTextures();
-		LoadExportedBindings();
 	}
+	RefreshExportDocuments();
 }
 
 void StockingMaterial::SaveSettings(json& o_json)
@@ -1093,14 +1092,37 @@ void StockingMaterial::LoadPresets()
 	}
 }
 
-bool StockingMaterial::LoadExportedBindings()
+void StockingMaterial::ClearExportedRuntimeState()
 {
 	exportedEquipment.clear();
 	exportedPresets.clear();
 	exportedByTexture.clear();
 	exportedBindingsLoaded = false;
+}
 
-	const std::filesystem::path path = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "StockingBindings.json";
+std::string StockingMaterial::NextExportDocumentId() const
+{
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents";
+	std::error_code ec;
+	for (int n = 1;; ++n) {
+		const std::string id = std::format("document_{}", n);
+		const bool inList = std::any_of(exportDocuments.begin(), exportDocuments.end(), [&](const ExportDocumentInfo& d) {
+			return _stricmp(d.id.c_str(), id.c_str()) == 0;
+		});
+		if (!inList && !std::filesystem::exists(folder / (id + ".json"), ec)) {
+			return id;
+		}
+	}
+}
+
+bool StockingMaterial::LoadExportDocument(const std::string& a_documentId)
+{
+	ClearExportedRuntimeState();
+	if (a_documentId.empty()) {
+		return false;
+	}
+
+	const std::filesystem::path path = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents" / (a_documentId + ".json");
 	std::ifstream stream(path);
 	if (!stream) {
 		return false;
@@ -1143,15 +1165,63 @@ bool StockingMaterial::LoadExportedBindings()
 			}
 		}
 		exportedBindingsLoaded = !exportedEquipment.empty() && !exportedPresets.empty();
-		logger::info("[StockingMaterial] loaded exported bindings: {} equipment, {} presets", exportedEquipment.size(), exportedPresets.size());
+		logger::info("[StockingMaterial] loaded export document '{}': {} equipment, {} presets", a_documentId, exportedEquipment.size(), exportedPresets.size());
 		return exportedBindingsLoaded;
 	} catch (const std::exception& e) {
-		logger::warn("[StockingMaterial] failed to load exported bindings: {}", e.what());
-		exportedEquipment.clear();
-		exportedPresets.clear();
-		exportedByTexture.clear();
-		exportedBindingsLoaded = false;
+		logger::warn("[StockingMaterial] failed to load export document '{}': {}", a_documentId, e.what());
+		ClearExportedRuntimeState();
 		return false;
+	}
+}
+
+void StockingMaterial::RefreshExportDocuments(bool a_reloadApplied)
+{
+	exportDocuments.clear();
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents";
+	std::error_code ec;
+	if (std::filesystem::is_directory(folder, ec)) {
+		for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+			if (!entry.is_regular_file() || entry.path().extension() != ".json") {
+				continue;
+			}
+			const std::string id = entry.path().stem().string();
+			std::string name = id;
+			const std::string prefix = "document_";
+			if (id.rfind(prefix, 0) == 0) {
+				name = "Document " + id.substr(prefix.size());
+			}
+			exportDocuments.push_back({ id, name });
+		}
+	}
+	std::sort(exportDocuments.begin(), exportDocuments.end(), [](const ExportDocumentInfo& a, const ExportDocumentInfo& b) {
+		return _stricmp(a.id.c_str(), b.id.c_str()) < 0;
+	});
+
+	int appliedIndex = -1;
+	if (!settings.appliedExportDocument.empty()) {
+		for (int i = 0; i < static_cast<int>(exportDocuments.size()); ++i) {
+			if (_stricmp(exportDocuments[i].id.c_str(), settings.appliedExportDocument.c_str()) == 0) {
+				appliedIndex = i;
+				break;
+			}
+		}
+		if (appliedIndex < 0) {
+			settings.appliedExportDocument.clear();
+			ClearExportedRuntimeState();
+		}
+	} else {
+		ClearExportedRuntimeState();
+	}
+
+	if (selectedExportDocument < 0 || selectedExportDocument >= static_cast<int>(exportDocuments.size())) {
+		selectedExportDocument = appliedIndex >= 0 ? appliedIndex : (exportDocuments.empty() ? -1 : 0);
+	}
+
+	if (appliedIndex >= 0 && a_reloadApplied) {
+		if (!LoadExportDocument(settings.appliedExportDocument)) {
+			settings.appliedExportDocument.clear();
+			ClearExportedRuntimeState();
+		}
 	}
 }
 
@@ -1165,7 +1235,7 @@ bool StockingMaterial::ReloadDefinitions()
 		}
 	}
 	RebuildDataTextures();
-	LoadExportedBindings();
+	RefreshExportDocuments();
 	return loadedDefinitions;
 }
 
@@ -1179,14 +1249,26 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 		return nullptr;
 	}
 	const std::string normalized = NormalizeTexturePath(name);
-	// Preview resolves the editable live state. Replacement + Runtime must resolve the
-	// exported equipment+preset list only; without an export there is no runtime binding.
+	// The feature runs only from an applied export document. Preview uses the document's
+	// equipment+preset assignment with live preset parameters; Runtime uses the exported
+	// parameters too. Without an applied document there is no match.
+	if (!exportedBindingsLoaded) {
+		return nullptr;
+	}
 	if (!previewActive) {
 		const auto it = exportedByTexture.find(normalized);
 		return it != exportedByTexture.end() ? &exportedEquipment[it->second] : nullptr;
 	}
-	const auto it = byTexture.find(normalized);
-	return it != byTexture.end() ? &definitions[it->second] : nullptr;
+	const auto applied = exportedByTexture.find(normalized);
+	if (applied != exportedByTexture.end()) {
+		return &exportedEquipment[applied->second];
+	}
+	// Allow the scan-preview provisional equipment to be visualized while editing.
+	const auto live = byTexture.find(normalized);
+	if (live != byTexture.end() && definitions[live->second].provisional) {
+		return &definitions[live->second];
+	}
+	return nullptr;
 }
 
 const StockingDefinition* StockingMaterial::FindPreset(const std::string& a_id) const
@@ -1584,10 +1666,13 @@ std::string StockingMaterial::GetScanEntryDisplayPath(const ScanEntry& a_entry) 
 	return a_entry.textures.empty() ? std::string{} : NormalizeTexturePath(a_entry.textures.front());
 }
 
-bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const
+bool StockingMaterial::SaveExportDocument(const std::string& a_documentId, bool a_exportTextures, std::string& a_outPath, std::size_t& a_outMarkerCount) const
 {
 	a_outPath.clear();
 	a_outMarkerCount = 0;
+	if (a_documentId.empty()) {
+		return false;
+	}
 
 	std::vector<const StockingDefinition*> active;
 	for (const auto& equipment : definitions) {
@@ -1615,6 +1700,13 @@ bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_out
 
 	json root;
 	root["formatVersion"] = 1;
+	root["documentId"] = a_documentId;
+	std::string documentName = a_documentId;
+	const std::string prefix = "document_";
+	if (a_documentId.rfind(prefix, 0) == 0) {
+		documentName = "Document " + a_documentId.substr(prefix.size());
+	}
+	root["documentName"] = documentName;
 	root["presets"] = json::array();
 	root["equipment"] = json::array();
 	root["texturesExported"] = false;
@@ -1661,10 +1753,10 @@ bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_out
 		return false;
 	}
 
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed";
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents";
 	std::error_code ec;
 	std::filesystem::create_directories(folder, ec);
-	const std::filesystem::path file = folder / "StockingBindings.json";
+	const std::filesystem::path file = folder / (a_documentId + ".json");
 	std::ofstream out(file, std::ios::binary | std::ios::trunc);
 	if (!out) {
 		return false;
@@ -1675,7 +1767,7 @@ bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_out
 	}
 	a_outPath = file.generic_string();
 	a_outMarkerCount = markerCount;
-	logger::info("[StockingMaterial] exported bindings '{}' ({} equipment, {} presets, {} markers)", a_outPath, root["equipment"].size(), root["presets"].size(), markerCount);
+	logger::info("[StockingMaterial] saved export document '{}' ({} equipment, {} presets, {} markers, texturesExported={})", a_documentId, root["equipment"].size(), root["presets"].size(), markerCount, a_exportTextures ? "pending" : "false");
 	return true;
 }
 
@@ -2174,20 +2266,32 @@ void StockingMaterial::DrawSettings()
 	settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	StockingDefinition& def = presets[settings.selectedPreset];
 
-	auto runExport = [&](bool a_exportTextures) {
+	auto saveSnapshot = [&](bool a_asNew, bool a_exportTextures) {
+		std::string documentId;
+		if (a_asNew || exportDocuments.empty() || selectedExportDocument < 0 || selectedExportDocument >= static_cast<int>(exportDocuments.size())) {
+			documentId = NextExportDocumentId();
+		} else {
+			documentId = exportDocuments[selectedExportDocument].id;
+		}
 		std::string outPath;
 		std::size_t markerCount = 0;
-		const bool ok = ExportBindings(outPath, markerCount);
+		const bool ok = SaveExportDocument(documentId, a_exportTextures, outPath, markerCount);
 		if (ok) {
-			LoadExportedBindings();
+			RefreshExportDocuments(false);
+			for (int i = 0; i < static_cast<int>(exportDocuments.size()); ++i) {
+				if (_stricmp(exportDocuments[i].id.c_str(), documentId.c_str()) == 0) {
+					selectedExportDocument = i;
+					break;
+				}
+			}
 			exportStatus = a_exportTextures
-			    ? std::format("Exported active equipment + preset bindings {} ({} marker(s)); texture baking is not implemented yet", std::filesystem::path(outPath).filename().string(), markerCount)
-			    : std::format("Exported active equipment + preset bindings to {} ({} marker(s))", outPath, markerCount);
+			    ? std::format("Saved document {} ({} marker(s)); texture baking is not implemented yet", documentId, markerCount)
+			    : std::format("Saved document {} ({} marker(s))", documentId, markerCount);
 			exportStatusOk = true;
 			exportStatusPending = a_exportTextures;
-			logger::info("[StockingMaterial] {}: {} marker(s), bindings '{}'", a_exportTextures ? "export textures (bake pending)" : "export marker + parameters", markerCount, outPath);
+			logger::info("[StockingMaterial] {} document '{}' ({} markers)", a_exportTextures ? "saved textures-pending" : "saved", documentId, markerCount);
 		} else {
-			exportStatus = "Export FAILED (no active equipment or invalid preset binding)";
+			exportStatus = "Save FAILED (no active equipment, invalid preset binding, or document write error)";
 			exportStatusOk = false;
 			exportStatusPending = false;
 		}
@@ -2206,6 +2310,9 @@ void StockingMaterial::DrawSettings()
 		ImGui::TextDisabled("%s", previewActive
 		    ? T("feature.stocking_material.mode_preview", "Mode: Preview (live, persistent) — bake + Runtime Shader")
 		    : T("feature.stocking_material.mode_runtime", "Mode: Replacement + Runtime — bake/texture preview off"));
+		if (!exportedBindingsLoaded) {
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "%s", T("feature.stocking_material.export_not_applied_warning", "No export document applied - Stocking is inactive. Use Export > Apply."));
+		}
 		if (previewActive) {
 			ImGui::Text("%s: %s", T("feature.stocking_material.preview_material", "Material"), def.name.c_str());
 			if (!previewTargetTextures.empty()) {
@@ -2226,7 +2333,6 @@ void StockingMaterial::DrawSettings()
 			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
 				previewActive = false;
 				settings.previewMode = false;
-				LoadExportedBindings();
 				InvalidatePlayerRenderPasses();
 			}
 		} else {
@@ -2237,6 +2343,7 @@ void StockingMaterial::DrawSettings()
 			}
 		}
 		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Use the Export section for markers, parameters, and (when implemented) baked textures."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_document_hint", "Preview uses the equipment and preset assignment from the applied export document, with live preset parameter values. Apply an Export document first; with no applied document the Stocking shader stays inactive."), false);
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
@@ -2247,33 +2354,118 @@ void StockingMaterial::DrawSettings()
 		}
 	}
 
-	// ------------------------------------------------------------------ export
+	// ------------------------------------------------------------------ export documents
 	{
 		Util::SectionCard card("##StockingExport", ICON_TI_FILE_EXPORT, T("feature.stocking_material.export_section", "Export"));
-		if (Util::Button(T("feature.stocking_material.export_marker_params", "Export Marker + Parameters"))) {
-			runExport(false);
+
+		if (exportDocuments.empty()) {
+			ImGui::TextDisabled("%s", T("feature.stocking_material.export_documents_empty", "No export documents. Save Selected creates Document 1."));
+		} else {
+			ImGui::PushID("StockingExportDocumentRow");
+			for (int i = 0; i < static_cast<int>(exportDocuments.size()); ++i) {
+				ImGui::PushID(i);
+				const bool selected = selectedExportDocument == i;
+				if (selected) {
+					ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+				}
+				const bool applied = _stricmp(settings.appliedExportDocument.c_str(), exportDocuments[i].id.c_str()) == 0;
+				const std::string label = applied ? exportDocuments[i].name + " [Applied]" : exportDocuments[i].name;
+				if (Util::Button(label.c_str())) {
+					selectedExportDocument = i;
+				}
+				if (selected) {
+					ImGui::PopStyleColor();
+				}
+				ImGui::PopID();
+				if (i + 1 < static_cast<int>(exportDocuments.size()) && (i + 1) % 4 != 0) {
+					ImGui::SameLine();
+				}
+			}
+			ImGui::PopID();
+		}
+		ImGui::PushID("StockingExportActions");
+		if (Util::Button(T("feature.stocking_material.export_new_document", "+ New Document"))) {
+			saveSnapshot(true, false);
+		}
+		ImGui::SameLine();
+		if (Util::Button(T("feature.stocking_material.export_save_selected", "Save Selected"))) {
+			saveSnapshot(false, false);
 		}
 		ImGui::SameLine();
 		if (Util::Button(T("feature.stocking_material.export_textures", "Export Textures"))) {
-			runExport(true);
+			saveSnapshot(false, true);
 		}
 		ImGui::SameLine();
-		if (Util::Button(T("feature.stocking_material.delete_export", "Delete Export"))) {
-			const std::filesystem::path file = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "StockingBindings.json";
+		const bool hasDocuments = !exportDocuments.empty() && selectedExportDocument >= 0 && selectedExportDocument < static_cast<int>(exportDocuments.size());
+		ImGui::BeginDisabled(!hasDocuments);
+		if (Util::Button(T("feature.stocking_material.export_delete_document", "Delete Document"))) {
+			const std::string id = exportDocuments[selectedExportDocument].id;
+			const std::filesystem::path file = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents" / (id + ".json");
 			std::error_code ec;
 			if (std::filesystem::remove(file, ec)) {
-				exportStatus = "Deleted the exported equipment + preset list";
+				if (_stricmp(settings.appliedExportDocument.c_str(), id.c_str()) == 0) {
+					settings.appliedExportDocument.clear();
+					ClearExportedRuntimeState();
+				}
+				RefreshExportDocuments(false);
+				InvalidatePlayerRenderPasses();
+				exportStatus = std::format("Deleted document {}; applied state invalidated if it was active", id);
 				exportStatusOk = true;
 				exportStatusPending = false;
-				LoadExportedBindings();
-				InvalidatePlayerRenderPasses();
 			} else {
-				exportStatus = "No exported equipment + preset list found";
+				exportStatus = std::format("No document file found for {}", id);
 				exportStatusOk = false;
 				exportStatusPending = false;
 			}
 		}
-		Util::SettingHint(T("feature.stocking_material.export_hint", "Export Marker + Parameters writes the complete active equipment list with each equipment's selected preset into Installed\\StockingBindings.json, plus BaseColor markers. Delete Export removes that whole exported list only; presets and active equipment remain untouched. Export Textures is separate; baking is not implemented yet."), false);
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(!hasDocuments);
+		if (Util::Button(T("feature.stocking_material.export_apply", "Apply"))) {
+			const std::string id = exportDocuments[selectedExportDocument].id;
+			if (LoadExportDocument(id)) {
+				settings.appliedExportDocument = id;
+				exportStatus = std::format("Applied document {}", id);
+				exportStatusOk = true;
+				exportStatusPending = false;
+			} else {
+				settings.appliedExportDocument.clear();
+				ClearExportedRuntimeState();
+				exportStatus = std::format("Apply FAILED for document {}", id);
+				exportStatusOk = false;
+				exportStatusPending = false;
+			}
+			InvalidatePlayerRenderPasses();
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		if (Util::Button(T("feature.stocking_material.export_refresh", "Refresh"))) {
+			RefreshExportDocuments(true);
+			InvalidatePlayerRenderPasses();
+			if (!settings.appliedExportDocument.empty()) {
+				exportStatus = std::format("Refreshed documents; applied {}", settings.appliedExportDocument);
+				exportStatusOk = true;
+			} else {
+				exportStatus = "Refreshed documents; no document is applied";
+				exportStatusOk = false;
+			}
+			exportStatusPending = false;
+		}
+		ImGui::PopID();
+
+		if (!settings.appliedExportDocument.empty()) {
+			std::string appliedName = settings.appliedExportDocument;
+			for (const auto& doc : exportDocuments) {
+				if (_stricmp(doc.id.c_str(), settings.appliedExportDocument.c_str()) == 0) {
+					appliedName = doc.name;
+					break;
+				}
+			}
+			ImGui::TextColored(ImVec4(0.35f, 0.9f, 0.45f, 1.0f), "%s: %s", T("feature.stocking_material.export_applied", "Applied"), appliedName.c_str());
+		} else {
+			ImGui::TextDisabled("%s", T("feature.stocking_material.export_not_applied", "Applied: none - Stocking is disabled until a document is applied"));
+		}
+		Util::SettingHint(T("feature.stocking_material.export_hint", "Documents are snapshots of all Active Equipment plus each equipment's selected preset. Save Selected updates the selected document; + New Document saves a new snapshot. Apply activates the selected document for Stocking; Delete Document removes only that document and invalidates it if active. Refresh reloads documents from disk and reapplies the applied one. Presets are never deleted by these actions."), false);
 		drawExportStatus();
 	}
 
