@@ -130,7 +130,6 @@ public:
 	std::string saveStatus;
 	bool saveStatusOk = true;
 	bool previewActive = true;
-	bool previewWindowOpen = true;
 	std::atomic<bool> shaderHijackTest{ true };  // validation mode: keep native/PBR material, force our shader
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string exportStatus;
@@ -153,5 +152,6 @@ private:
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
+	bool ExportBaseColorMarkers(const StockingDefinition& a_definition, std::string& a_outDirectory, std::size_t& a_outCount) const;
 	void RefreshCustomNormals();
 };

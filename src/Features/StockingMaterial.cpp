@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cmath>
 #include <cwctype>
 #include <filesystem>
@@ -39,6 +40,16 @@ namespace
 			return static_cast<char>(std::tolower(a_char));
 		});
 		return a_path;
+	}
+
+	std::uint64_t Fnv1a64(const std::string& a_text)
+	{
+		std::uint64_t hash = 14695981039346656037ull;
+		for (const unsigned char a_char : a_text) {
+			hash ^= a_char;
+			hash *= 1099511628211ull;
+		}
+		return hash;
 	}
 
 	std::string WideToUtf8(const std::wstring& a_text)
@@ -974,6 +985,55 @@ void StockingMaterial::ScanEquippedGarments()
 	scanStatus = std::format("{} garment(s) scanned", scanEntries.size());
 }
 
+bool StockingMaterial::ExportBaseColorMarkers(const StockingDefinition& a_definition, std::string& a_outDirectory, std::size_t& a_outCount) const
+{
+	a_outDirectory.clear();
+	a_outCount = 0;
+
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed";
+	std::error_code ec;
+	std::filesystem::create_directories(folder, ec);
+	if (ec) {
+		logger::error("[StockingMaterial] marker directory creation failed: {}", ec.message());
+		return false;
+	}
+
+	std::unordered_set<std::string> seen;
+	for (const auto& texture : a_definition.textures) {
+		const std::string normalized = NormalizeTexturePath(texture);
+		if (normalized.empty() || !seen.insert(normalized).second) {
+			continue;
+		}
+
+		std::string stem = std::filesystem::path(normalized).stem().string();
+		for (char& ch : stem) {
+			if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != ' ' && ch != '-' && ch != '_' && ch != '.') {
+				ch = '_';
+			}
+		}
+		if (stem.empty()) {
+			stem = "basecolor";
+		}
+
+		const std::filesystem::path markerPath = folder / std::format("{}_{:016X}.txt", stem, Fnv1a64(normalized));
+		std::ofstream out(markerPath, std::ios::binary | std::ios::trunc);
+		if (!out) {
+			logger::error("[StockingMaterial] marker write failed: {}", markerPath.string());
+			return false;
+		}
+		out << normalized << "\n";
+		if (!out) {
+			logger::error("[StockingMaterial] marker write failed: {}", markerPath.string());
+			return false;
+		}
+		++a_outCount;
+	}
+
+	a_outDirectory = folder.generic_string();
+	logger::info("[StockingMaterial] exported {} BaseColor marker(s) to '{}'", a_outCount, a_outDirectory);
+	return a_outCount > 0;
+}
+
 bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) const
 {
 	json config;
@@ -1056,12 +1116,16 @@ void StockingMaterial::DrawSettings()
 	ImGui::TextDisabled("%s", def.textures.empty() ? "" : def.textures.front().c_str());
 
 	auto requestTextureExport = [&]() {
-		exportStatus = T("feature.stocking_material.export_pending", "Texture export is not implemented in this UI pass — BaseColor/Normal baking comes next.");
-		exportStatusOk = false;
+		std::string outDir;
+		std::size_t markerCount = 0;
+		const bool ok = ExportBaseColorMarkers(def, outDir, markerCount);
+		exportStatus = ok ? std::format("Exported {} BaseColor marker(s) to {}", markerCount, outDir) : "BaseColor marker export FAILED";
+		exportStatusOk = ok;
 	};
 	auto drawExportStatus = [&]() {
 		if (!exportStatus.empty()) {
-			Util::StatusBanner(ICON_TI_FILE_EXPORT, exportStatus.c_str(), ImVec4(1.0f, 0.72f, 0.25f, 1.0f));
+			Util::StatusBanner(ICON_TI_FILE_EXPORT, exportStatus.c_str(),
+				exportStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
 		}
 	};
 
@@ -1069,26 +1133,35 @@ void StockingMaterial::DrawSettings()
 	{
 		Util::SectionCard card("##StockingPreview", ICON_TI_EYE, T("feature.stocking_material.preview", "Preview"));
 		if (previewActive) {
+			ImGui::Text("%s: %s", T("feature.stocking_material.preview_material", "Material"), def.name.c_str());
+			ImGui::TextDisabled("%s", T("feature.stocking_material.preview_active", "Preview active — live updates enabled."));
+			ImGui::Separator();
+
+			const char* emissionLabel = T("feature.stocking_material.emission", "Emission");
+			Util::FitNextItemWithLabel(emissionLabel);
+			ImGui::SliderFloat(emissionLabel, &def.emission, 0.0f, 2.0f, "%.2f");
+			Util::SettingHint(T("feature.stocking_material.emission_hint", "Preview-only effect: shown while previewing; it is not baked into BaseColor/Normal and not part of the final material."), false);
+		}
+
+		if (previewActive) {
 			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
 				previewActive = false;
-				previewWindowOpen = false;
 			}
 		} else {
 			if (Util::Button(T("feature.stocking_material.start_preview", "Start Preview"))) {
 				previewActive = true;
-				previewWindowOpen = true;
 			}
 		}
 		ImGui::SameLine();
 		if (Util::Button(T("feature.stocking_material.output_textures", "Output Textures"))) {
 			requestTextureExport();
 		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "UI scaffold: the sections below follow the agreed bake/runtime split. Stop Preview closes the preview window and hides the bake/preview sections; Runtime Shader stays available. Output Textures is the export entry point; the actual baker is a later step."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_hint", "Stop Preview hides the preview/bake sections; Runtime Shader stays available. Output Textures exports one marker per normalized BaseColor path to Data\\StockingMaterials\\Installed; texture baking is next."), false);
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
 		}
-		Util::SettingHint(T("feature.stocking_material.hijack_test_hint", "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. The final hijack will match fused BaseColor + Normal pairs. Uncheck to restore the old material-conversion path."), false);
+		Util::SettingHint(T("feature.stocking_material.hijack_test_hint", "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. Final interception will use installed BaseColor-path markers. Uncheck to restore the old material-conversion path."), false);
 		if (!previewActive) {
 			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — standby. Runtime Shader remains editable; the model keeps the last previewed material."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}
@@ -1277,36 +1350,6 @@ void StockingMaterial::DrawSettings()
 		if (!saveStatus.empty()) {
 			Util::StatusBanner(saveStatusOk ? ICON_TI_CHECK : ICON_TI_ALERT_TRIANGLE, saveStatus.c_str(),
 				saveStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
-		}
-	}
-
-	// ------------------------------------------------------------------ floating preview window
-	if (previewActive) {
-		ImGui::SetNextWindowSize(ImVec2(360.0f, 0.0f), ImGuiCond_FirstUseEver);
-		const std::string previewTitle = std::format("{}##StockingPreviewWindow", T("feature.stocking_material.preview_window_title", "Stocking Preview"));
-		if (ImGui::Begin(previewTitle.c_str(), &previewWindowOpen, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
-			ImGui::Text("%s: %s", T("feature.stocking_material.preview_material", "Material"), def.name.c_str());
-			ImGui::TextDisabled("%s", T("feature.stocking_material.preview_active", "Preview active — live updates enabled."));
-			ImGui::Separator();
-
-			const char* emissionLabel = T("feature.stocking_material.emission", "Emission");
-			Util::FitNextItemWithLabel(emissionLabel);
-			ImGui::SliderFloat(emissionLabel, &def.emission, 0.0f, 2.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.emission_hint", "Preview-only effect: shown while previewing; it is not baked into BaseColor/Normal and not part of the final material."), false);
-
-			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
-				previewActive = false;
-				previewWindowOpen = false;
-			}
-			ImGui::SameLine();
-			if (Util::Button(T("feature.stocking_material.output_textures", "Output Textures"))) {
-				requestTextureExport();
-			}
-			drawExportStatus();
-		}
-		ImGui::End();
-		if (!previewWindowOpen) {
-			previewActive = false;
 		}
 	}
 
