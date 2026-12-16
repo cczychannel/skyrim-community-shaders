@@ -1100,59 +1100,74 @@ bool StockingMaterial::LoadExportedBindings()
 	exportedByTexture.clear();
 	exportedBindingsLoaded = false;
 
-	const std::filesystem::path path = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "StockingBindings.json";
-	std::ifstream stream(path);
-	if (!stream) {
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Exports";
+	std::error_code ec;
+	if (!std::filesystem::is_directory(folder, ec)) {
 		return false;
 	}
 
-	try {
-		json root;
-		stream >> root;
-		for (const auto& p : root.value("presets", json::array())) {
-			StockingDefinition preset;
-			preset.presetId = p.value("id", p.value("preset", std::string{}));
-			preset.name = p.value("name", preset.presetId);
-			LoadPresetParameters(p, preset);
-			if (preset.presetId.empty()) {
-				continue;
-			}
-			if (!preset.knitCustomPath.empty()) {
-				LoadCustomKnit(preset);
-			}
-			preset.dataTexture = CreateDataTexture(preset);
-			preset.dataSnapshot = MakeStockingParams(preset, previewActive);
-			exportedPresets.push_back(std::move(preset));
+	int fileCount = 0;
+	for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+		if (!entry.is_regular_file() || entry.path().extension() != ".json") {
+			continue;
 		}
-		for (const auto& e : root.value("equipment", json::array())) {
-			StockingDefinition item;
-			item.name = e.value("name", std::string{});
-			item.presetId = e.value("preset", std::string{});
-			const auto baseColors = e.value("baseColors", std::vector<std::string>{});
-			for (const auto& texture : baseColors) {
-				item.textures.push_back(NormalizeTexturePath(texture));
-			}
-			if (item.textures.empty()) {
-				continue;
-			}
-			exportedEquipment.push_back(std::move(item));
+		std::ifstream stream(entry.path());
+		if (!stream) {
+			continue;
 		}
-		for (std::size_t i = 0; i < exportedEquipment.size(); ++i) {
-			for (const auto& texture : exportedEquipment[i].textures) {
-				exportedByTexture.try_emplace(texture, i);
+		try {
+			json root;
+			stream >> root;
+			for (const auto& p : root.value("presets", json::array())) {
+				StockingDefinition preset;
+				preset.presetId = p.value("id", p.value("preset", std::string{}));
+				preset.name = p.value("name", preset.presetId);
+				LoadPresetParameters(p, preset);
+				if (preset.presetId.empty()) {
+					continue;
+				}
+				const bool duplicate = std::any_of(exportedPresets.begin(), exportedPresets.end(), [&](const StockingDefinition& existing) {
+					return _stricmp(existing.presetId.c_str(), preset.presetId.c_str()) == 0;
+				});
+				if (duplicate) {
+					continue;
+				}
+				if (!preset.knitCustomPath.empty()) {
+					LoadCustomKnit(preset);
+				}
+				preset.dataTexture = CreateDataTexture(preset);
+				preset.dataSnapshot = MakeStockingParams(preset, previewActive);
+				exportedPresets.push_back(std::move(preset));
 			}
+			for (const auto& e : root.value("equipment", json::array())) {
+				StockingDefinition item;
+				item.name = e.value("name", std::string{});
+				item.presetId = e.value("preset", std::string{});
+				const auto baseColors = e.value("baseColors", std::vector<std::string>{});
+				for (const auto& texture : baseColors) {
+					item.textures.push_back(NormalizeTexturePath(texture));
+				}
+				if (item.textures.empty()) {
+					continue;
+				}
+				exportedEquipment.push_back(std::move(item));
+			}
+			++fileCount;
+		} catch (const std::exception& e) {
+			logger::warn("[StockingMaterial] failed to load export '{}': {}", entry.path().filename().string(), e.what());
 		}
-		exportedBindingsLoaded = !exportedEquipment.empty() && !exportedPresets.empty();
-		logger::info("[StockingMaterial] loaded exported bindings: {} equipment, {} presets", exportedEquipment.size(), exportedPresets.size());
-		return exportedBindingsLoaded;
-	} catch (const std::exception& e) {
-		logger::warn("[StockingMaterial] failed to load exported bindings: {}", e.what());
-		exportedEquipment.clear();
-		exportedPresets.clear();
-		exportedByTexture.clear();
-		exportedBindingsLoaded = false;
+	}
+	if (fileCount == 0) {
 		return false;
 	}
+	for (std::size_t i = 0; i < exportedEquipment.size(); ++i) {
+		for (const auto& texture : exportedEquipment[i].textures) {
+			exportedByTexture.try_emplace(texture, i);
+		}
+	}
+	exportedBindingsLoaded = !exportedPresets.empty();
+	logger::info("[StockingMaterial] loaded {} export file(s): {} equipment, {} presets", fileCount, exportedEquipment.size(), exportedPresets.size());
+	return exportedBindingsLoaded;
 }
 
 bool StockingMaterial::ReloadDefinitions()
@@ -1584,51 +1599,32 @@ std::string StockingMaterial::GetScanEntryDisplayPath(const ScanEntry& a_entry) 
 	return a_entry.textures.empty() ? std::string{} : NormalizeTexturePath(a_entry.textures.front());
 }
 
-bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const
+bool StockingMaterial::ExportBindings(const std::string& a_presetId, std::string& a_outPath, std::size_t& a_outMarkerCount) const
 {
 	a_outPath.clear();
 	a_outMarkerCount = 0;
-
-	std::vector<const StockingDefinition*> active;
-	for (const auto& equipment : definitions) {
-		if (!equipment.provisional) {
-			active.push_back(&equipment);
-		}
-	}
-	if (active.empty()) {
+	const auto* preset = FindPreset(a_presetId);
+	if (!preset) {
 		return false;
 	}
 
-	std::vector<std::string> referencedPresetIds;
-	for (const auto* equipment : active) {
-		if (const auto* preset = FindPreset(equipment->presetId)) {
-			if (std::none_of(referencedPresetIds.begin(), referencedPresetIds.end(), [&](const std::string& id) {
-				return _stricmp(id.c_str(), preset->presetId.c_str()) == 0;
-			})) {
-				referencedPresetIds.push_back(preset->presetId);
-			}
-		} else {
-			logger::warn("[StockingMaterial] export: equipment '{}' has invalid preset '{}'", equipment->name, equipment->presetId);
-			return false;
+	std::vector<const StockingDefinition*> active;
+	for (const auto& equipment : definitions) {
+		if (!equipment.provisional && _stricmp(equipment.presetId.c_str(), a_presetId.c_str()) == 0) {
+			active.push_back(&equipment);
 		}
 	}
 
 	json root;
 	root["formatVersion"] = 1;
+	root["texturesExported"] = false;
 	root["presets"] = json::array();
 	root["equipment"] = json::array();
-	root["texturesExported"] = false;
 
-	for (const auto& id : referencedPresetIds) {
-		const auto* preset = FindPreset(id);
-		if (!preset) {
-			return false;
-		}
-		json item = ParamsToJson(*preset);
-		item["id"] = preset->presetId;
-		item["name"] = preset->name;
-		root["presets"].push_back(std::move(item));
-	}
+	json presetJson = ParamsToJson(*preset);
+	presetJson["id"] = preset->presetId;
+	presetJson["name"] = preset->name;
+	root["presets"].push_back(std::move(presetJson));
 
 	std::size_t markerCount = 0;
 	for (const auto* equipment : active) {
@@ -1657,14 +1653,11 @@ bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_out
 			markerCount += count;
 		}
 	}
-	if (root["equipment"].empty()) {
-		return false;
-	}
 
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed";
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Exports";
 	std::error_code ec;
 	std::filesystem::create_directories(folder, ec);
-	const std::filesystem::path file = folder / "StockingBindings.json";
+	const std::filesystem::path file = folder / (SanitizeFileComponent(a_presetId, "preset") + ".json");
 	std::ofstream out(file, std::ios::binary | std::ios::trunc);
 	if (!out) {
 		return false;
@@ -1675,7 +1668,7 @@ bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_out
 	}
 	a_outPath = file.generic_string();
 	a_outMarkerCount = markerCount;
-	logger::info("[StockingMaterial] exported bindings '{}' ({} equipment, {} presets, {} markers)", a_outPath, root["equipment"].size(), root["presets"].size(), markerCount);
+	logger::info("[StockingMaterial] exported preset '{}' ({} equipment, {} markers) to '{}'", preset->name, active.size(), markerCount, a_outPath);
 	return true;
 }
 
@@ -1880,6 +1873,60 @@ void StockingMaterial::DrawSettings()
 	} else {
 		settings.selectedPreset = 0;
 	}
+
+	if (presets.empty()) {
+		ImGui::TextDisabled("%s", T("feature.stocking_material.presets_empty", "No presets loaded."));
+		return;
+	}
+	StockingDefinition& runtimeDef = presets[settings.selectedPreset];
+
+	// ------------------------------------------------------------------ runtime shader
+	{
+		Util::SectionCard card("##StockingRuntime", ICON_TI_SUN, T("feature.stocking_material.section_runtime", "Runtime Shader"));
+		Util::SettingHint(T("feature.stocking_material.section_runtime_hint", "These values remain in the CS shader at runtime; they are not baked."), false);
+		Util::SettingColumns columns("##StockingRuntimeColumns");
+
+		const char* glossLabel = T("feature.stocking_material.glossiness", "Glossiness");
+		Util::FitNextItemWithLabel(glossLabel);
+		ImGui::SliderFloat(glossLabel, &runtimeDef.glossiness, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.glossiness_hint", "Controls the width of the highlight band."));
+
+		const char* specLabel = T("feature.stocking_material.specular_mult", "Specular Multiplier");
+		Util::FitNextItemWithLabel(specLabel);
+		ImGui::SliderFloat(specLabel, &runtimeDef.specularMult, 0.0f, 20.0f, "%.2f");
+
+		const char* anisoLabel = T("feature.stocking_material.anisotropy", "Anisotropy");
+		Util::FitNextItemWithLabel(anisoLabel);
+		ImGui::SliderFloat(anisoLabel, &runtimeDef.anisotropy, 0.0f, 1.0f, "%.2f");
+
+		columns.Next();
+
+		const char* fineLabel = T("feature.stocking_material.fine_weight", "Fine Lobe Weight");
+		Util::FitNextItemWithLabel(fineLabel);
+		ImGui::SliderFloat(fineLabel, &runtimeDef.fineWeight, 0.0f, 1.0f, "%.2f");
+
+		const char* fiberLabel = T("feature.stocking_material.fiber_rotation", "Fibre Rotation");
+		Util::FitNextItemWithLabel(fiberLabel);
+		ImGui::SliderFloat(fiberLabel, &runtimeDef.fiberRotation, -180.0f, 180.0f, "%.0f°");
+
+		columns.Next();
+
+		const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Strength");
+		Util::FitNextItemWithLabel(specularTintLabel);
+		ImGui::SliderFloat(specularTintLabel, &runtimeDef.tintSpecularTint, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.tint_specular_hint", "How strongly the specular highlight is recoloured toward Highlight Hue; independent of the main fabric tint."), false);
+
+		const char* highlightHueLabel = T("feature.stocking_material.highlight_hue", "Highlight Hue");
+		Util::FitNextItemWithLabel(highlightHueLabel);
+		ImGui::SliderFloat(highlightHueLabel, &runtimeDef.highlightHue, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.highlight_hue_hint", "Highlight colour hue (HSB H), independent of the main tint: 0 = red, 1/3 = green, 2/3 = blue."), false);
+
+		const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
+		Util::FitNextItemWithLabel(thicknessLabel);
+		ImGui::SliderFloat(thicknessLabel, &runtimeDef.tintThickness, 0.0f, 2.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
+	}
+
 
 	auto addPreset = [&]() {
 		if (presets.empty()) {
@@ -2121,19 +2168,20 @@ void StockingMaterial::DrawSettings()
 	StockingDefinition& def = presets[settings.selectedPreset];
 
 	auto runExport = [&](bool a_exportTextures) {
+		const std::string presetId = presets.empty() ? std::string{} : presets[std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1)].presetId;
 		std::string outPath;
 		std::size_t markerCount = 0;
-		const bool ok = ExportBindings(outPath, markerCount);
+		const bool ok = ExportBindings(presetId, outPath, markerCount);
 		if (ok) {
 			LoadExportedBindings();
 			exportStatus = a_exportTextures
-			    ? std::format("Exported bindings {} ({} marker(s)); texture baking is not implemented yet", std::filesystem::path(outPath).filename().string(), markerCount)
-			    : std::format("Exported active equipment + preset bindings to {} ({} marker(s))", outPath, markerCount);
+			    ? std::format("Exported preset bindings {} ({} marker(s)); texture baking is not implemented yet", std::filesystem::path(outPath).filename().string(), markerCount)
+			    : std::format("Exported selected preset bindings to {} ({} marker(s))", outPath, markerCount);
 			exportStatusOk = true;
 			exportStatusPending = a_exportTextures;
 			logger::info("[StockingMaterial] {}: {} marker(s), bindings '{}'", a_exportTextures ? "export textures (bake pending)" : "export marker + parameters", markerCount, outPath);
 		} else {
-			exportStatus = "Export FAILED (no active equipment or invalid preset binding)";
+			exportStatus = "Export FAILED (invalid preset)";
 			exportStatusOk = false;
 			exportStatusPending = false;
 		}
@@ -2196,6 +2244,25 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ export
 	{
 		Util::SectionCard card("##StockingExport", ICON_TI_FILE_EXPORT, T("feature.stocking_material.export_section", "Export"));
+		ImGui::PushID("StockingExportPresetRow");
+		for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+			ImGui::PushID(i);
+			const bool selected = settings.selectedPreset == i;
+			if (selected) {
+				ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+			}
+			if (Util::Button(presets[i].name.c_str())) {
+				settings.selectedPreset = i;
+			}
+			if (selected) {
+				ImGui::PopStyleColor();
+			}
+			ImGui::PopID();
+			if (i + 1 < static_cast<int>(presets.size()) && (i + 1) % 4 != 0) {
+				ImGui::SameLine();
+			}
+		}
+		ImGui::PopID();
 		if (Util::Button(T("feature.stocking_material.export_marker_params", "Export Marker + Parameters"))) {
 			runExport(false);
 		}
@@ -2203,7 +2270,25 @@ void StockingMaterial::DrawSettings()
 		if (Util::Button(T("feature.stocking_material.export_textures", "Export Textures"))) {
 			runExport(true);
 		}
-		Util::SettingHint(T("feature.stocking_material.export_hint", "Export Marker + Parameters writes BaseColor markers and the material parameter asset without baking textures. Export Textures is the separate baked-texture path; it also writes the same markers and parameters and will add baked BaseColor/Normal when the baker is implemented."), false);
+		ImGui::SameLine();
+		if (Util::Button(T("feature.stocking_material.delete_export", "Delete Export"))) {
+			if (!presets.empty()) {
+				const auto& preset = presets[std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1)];
+				const std::filesystem::path file = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Exports" / (SanitizeFileComponent(preset.presetId, "preset") + ".json");
+				std::error_code ec;
+				if (std::filesystem::remove(file, ec)) {
+					exportStatus = std::format("Deleted export for '{}'", preset.name);
+					exportStatusOk = true;
+					exportStatusPending = false;
+					LoadExportedBindings();
+				} else {
+					exportStatus = std::format("No export file for '{}'", preset.name);
+					exportStatusOk = false;
+					exportStatusPending = false;
+				}
+			}
+		}
+		Util::SettingHint(T("feature.stocking_material.export_hint", "The preset buttons select which preset's export is managed. Export Marker + Parameters writes that preset and its bound equipment to Installed\\Exports\\<preset>.json plus BaseColor markers. Delete Export removes the selected preset's export file. Export Textures is separate; baking is not implemented yet."), false);
 		drawExportStatus();
 	}
 
@@ -2331,53 +2416,6 @@ void StockingMaterial::DrawSettings()
 
 	}
 
-
-	// ------------------------------------------------------------------ runtime shader
-	{
-		Util::SectionCard card("##StockingRuntime", ICON_TI_SUN, T("feature.stocking_material.section_runtime", "Runtime Shader"));
-		Util::SettingHint(T("feature.stocking_material.section_runtime_hint", "These values remain in the CS shader at runtime; they are not baked."), false);
-		Util::SettingColumns columns("##StockingRuntimeColumns");
-
-		const char* glossLabel = T("feature.stocking_material.glossiness", "Glossiness");
-		Util::FitNextItemWithLabel(glossLabel);
-		ImGui::SliderFloat(glossLabel, &def.glossiness, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.glossiness_hint", "Controls the width of the highlight band."));
-
-		const char* specLabel = T("feature.stocking_material.specular_mult", "Specular Multiplier");
-		Util::FitNextItemWithLabel(specLabel);
-		ImGui::SliderFloat(specLabel, &def.specularMult, 0.0f, 20.0f, "%.2f");
-
-		const char* anisoLabel = T("feature.stocking_material.anisotropy", "Anisotropy");
-		Util::FitNextItemWithLabel(anisoLabel);
-		ImGui::SliderFloat(anisoLabel, &def.anisotropy, 0.0f, 1.0f, "%.2f");
-
-		columns.Next();
-
-		const char* fineLabel = T("feature.stocking_material.fine_weight", "Fine Lobe Weight");
-		Util::FitNextItemWithLabel(fineLabel);
-		ImGui::SliderFloat(fineLabel, &def.fineWeight, 0.0f, 1.0f, "%.2f");
-
-		const char* fiberLabel = T("feature.stocking_material.fiber_rotation", "Fibre Rotation");
-		Util::FitNextItemWithLabel(fiberLabel);
-		ImGui::SliderFloat(fiberLabel, &def.fiberRotation, -180.0f, 180.0f, "%.0f°");
-
-		columns.Next();
-
-		const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Strength");
-		Util::FitNextItemWithLabel(specularTintLabel);
-		ImGui::SliderFloat(specularTintLabel, &def.tintSpecularTint, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.tint_specular_hint", "How strongly the specular highlight is recoloured toward Highlight Hue; independent of the main fabric tint."), false);
-
-		const char* highlightHueLabel = T("feature.stocking_material.highlight_hue", "Highlight Hue");
-		Util::FitNextItemWithLabel(highlightHueLabel);
-		ImGui::SliderFloat(highlightHueLabel, &def.highlightHue, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.highlight_hue_hint", "Highlight colour hue (HSB H), independent of the main tint: 0 = red, 1/3 = green, 2/3 = blue."), false);
-
-		const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
-		Util::FitNextItemWithLabel(thicknessLabel);
-		ImGui::SliderFloat(thicknessLabel, &def.tintThickness, 0.0f, 2.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
-	}
 
 	// ------------------------------------------------------------------ save
 	{
