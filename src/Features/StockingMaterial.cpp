@@ -410,7 +410,7 @@ namespace
 			}
 
 			auto& feature = globals::features::stockingMaterial;
-			if (!feature.loaded || !feature.exportedBindingsLoaded) {
+			if (!feature.loaded || (!feature.exportedBindingsLoaded && !feature.previewActive)) {
 				return renderPasses;
 			}
 
@@ -573,7 +573,7 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (feature.loaded && feature.exportedBindingsLoaded && a_pass && a_pass->shaderProperty) {
+			if (feature.loaded && (feature.exportedBindingsLoaded || feature.previewActive) && a_pass && a_pass->shaderProperty) {
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
@@ -1249,24 +1249,29 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 		return nullptr;
 	}
 	const std::string normalized = NormalizeTexturePath(name);
-	// The feature runs only from an applied export document. Preview uses the document's
-	// equipment+preset assignment with live preset parameters; Runtime uses the exported
-	// parameters too. Without an applied document there is no match.
-	if (!exportedBindingsLoaded) {
-		return nullptr;
-	}
+	// Replacement + Runtime is strictly driven by the applied export document.
 	if (!previewActive) {
+		if (!exportedBindingsLoaded) {
+			return nullptr;
+		}
 		const auto it = exportedByTexture.find(normalized);
 		return it != exportedByTexture.end() ? &exportedEquipment[it->second] : nullptr;
 	}
-	const auto applied = exportedByTexture.find(normalized);
-	if (applied != exportedByTexture.end()) {
-		return &exportedEquipment[applied->second];
-	}
-	// Allow the scan-preview provisional equipment to be visualized while editing.
+	// Preview may show the applied document's equipment (live preset parameters), and
+	// additionally allows a selected scan candidate to preview temporarily even when no
+	// document has been applied yet. The provisional candidate deliberately wins over the
+	// applied mapping for its BaseColor paths so shared textures can still be previewed.
 	const auto live = byTexture.find(normalized);
-	if (live != byTexture.end() && definitions[live->second].provisional) {
-		return &definitions[live->second];
+	if (live != byTexture.end()) {
+		if (definitions[live->second].provisional || previewTargetTextures.contains(normalized)) {
+			return &definitions[live->second];
+		}
+	}
+	if (exportedBindingsLoaded) {
+		const auto applied = exportedByTexture.find(normalized);
+		if (applied != exportedByTexture.end()) {
+			return &exportedEquipment[applied->second];
+		}
 	}
 	return nullptr;
 }
@@ -2226,7 +2231,11 @@ void StockingMaterial::DrawSettings()
 				ImGui::PushID(i);
 				const std::string label = std::format("{}  ({} mesh)", entry.name, entry.meshCount);
 				if (ImGui::Selectable(label.c_str(), selectedScanIndex == i)) {
-					SelectScanEntry(i);
+					if (selectedScanIndex == i) {
+						ClearPreviewTarget();
+					} else {
+						SelectScanEntry(i);
+					}
 				}
 				ImGui::PopID();
 				const std::string displayPath = GetScanEntryDisplayPath(entry);
@@ -2311,7 +2320,7 @@ void StockingMaterial::DrawSettings()
 		    ? T("feature.stocking_material.mode_preview", "Mode: Preview (live, persistent) — bake + Runtime Shader")
 		    : T("feature.stocking_material.mode_runtime", "Mode: Replacement + Runtime — bake/texture preview off"));
 		if (!exportedBindingsLoaded) {
-			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "%s", T("feature.stocking_material.export_not_applied_warning", "No export document applied - Stocking is inactive. Use Export > Apply."));
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "%s", T("feature.stocking_material.export_not_applied_warning", "No export document applied - Stocking is inactive except temporary scan previews. Use Export > Apply."));
 		}
 		if (previewActive) {
 			ImGui::Text("%s: %s", T("feature.stocking_material.preview_material", "Material"), def.name.c_str());
@@ -2343,7 +2352,7 @@ void StockingMaterial::DrawSettings()
 			}
 		}
 		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Use the Export section for markers, parameters, and (when implemented) baked textures."), false);
-		Util::SettingHint(T("feature.stocking_material.preview_document_hint", "Preview uses the equipment and preset assignment from the applied export document, with live preset parameter values. Apply an Export document first; with no applied document the Stocking shader stays inactive."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_document_hint", "Preview uses the equipment and preset assignment from the applied export document, with live preset parameter values. A selected scan candidate can also preview temporarily without a document. Apply a document in Export; clearing the scan target removes its temporary preview."), false);
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
