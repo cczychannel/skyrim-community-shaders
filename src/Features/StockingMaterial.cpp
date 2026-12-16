@@ -30,6 +30,7 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	StockingMaterial::Settings,
 	selectedDefinition,
+	selectedPreset,
 	previewMode)
 
 namespace
@@ -104,6 +105,48 @@ namespace
 		a_target.knitCustomPath = a_source.knitCustomPath;
 		a_target.knitTargetStd = a_source.knitTargetStd;
 		a_target.knitFlipY = a_source.knitFlipY;
+	}
+
+
+	void LoadPresetParameters(const json& config, StockingDefinition& def)
+	{
+		def.glossiness = config.value("glossiness", def.glossiness);
+		def.specularMult = config.value("specularMult", def.specularMult);
+		def.anisotropy = config.value("anisotropy", def.anisotropy);
+		def.fineWeight = config.value("fineWeight", def.fineWeight);
+		def.normalStrength = config.value("normalStrength", def.normalStrength);
+		def.fiberRotation = config.value("fiberRotation", def.fiberRotation);
+		def.knitStrength = config.value("knitStrength", def.knitStrength);
+		def.knitShading = config.value("knitShading", def.knitShading);
+		def.knitScale = config.value("knitScale", def.knitScale);
+		def.knitRotation = config.value("knitRotation", def.knitRotation);
+		def.knitCustomPath = config.value("knitCustomPath", def.knitCustomPath);
+		def.knitTargetStd = config.value("knitTargetStd", def.knitTargetStd);
+		def.knitFlipY = config.value("knitFlipY", def.knitFlipY);
+		def.aoStrength = std::clamp(config.value("aoStrength", def.aoStrength), 0.0f, 1.0f);
+		const bool hsb01 = config.value("hsb01", false);
+		def.tintHue = config.value("tintHue", def.tintHue);
+		if (!hsb01) {
+			def.tintHue /= 360.0f;
+		}
+		def.tintHue -= std::floor(def.tintHue);
+		def.highlightHue = std::clamp(config.value("highlightHue", def.tintHue), 0.0f, 1.0f);
+		def.tintSaturation = std::clamp(config.value("tintSaturation", def.tintSaturation), 0.0f, 1.0f);
+		def.tintOverride = config.value("tintOverride", def.tintOverride);
+		def.alphaDrivenTint = std::clamp(config.value("alphaDrivenTint", def.alphaDrivenTint), 0.0f, 1.0f);
+		if (config.contains("tintColorValue")) {
+			def.tintColorValue = config.value("tintColorValue", def.tintColorValue);
+		} else {
+			def.tintColorValue = config.value("tintValue", def.tintColorValue);
+		}
+		def.tintColorValue = std::clamp(def.tintColorValue, 0.0f, 1.0f);
+		def.tintMode = config.value("tintMode", def.tintMode);
+		def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
+		def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
+		def.tintThickness = config.value("tintThickness", def.tintThickness);
+		def.emission = std::max(config.value("emission", def.emission), 0.0f);
+		def.transparency = std::clamp(config.value("transparency", def.transparency), 0.0f, 1.0f);
+		def.overallOpacity = std::clamp(config.value("overallOpacity", def.overallOpacity), 0.0f, 1.0f);
 	}
 
 	std::string WideToUtf8(const std::wstring& a_text)
@@ -463,6 +506,67 @@ namespace
 		}
 	}
 
+	json ParamsToJson(const StockingDefinition& def)
+	{
+		json j;
+		j["glossiness"] = def.glossiness;
+		j["specularMult"] = def.specularMult;
+		j["anisotropy"] = def.anisotropy;
+		j["fineWeight"] = def.fineWeight;
+		j["normalStrength"] = def.normalStrength;
+		j["fiberRotation"] = def.fiberRotation;
+		j["knitStrength"] = def.knitStrength;
+		j["knitShading"] = def.knitShading;
+		j["knitScale"] = def.knitScale;
+		j["knitRotation"] = def.knitRotation;
+		j["knitCustomPath"] = def.knitCustomPath;
+		j["knitTargetStd"] = def.knitTargetStd;
+		j["knitFlipY"] = def.knitFlipY;
+		j["aoStrength"] = std::clamp(def.aoStrength, 0.0f, 1.0f);
+		j["hsb01"] = true;
+		j["tintHue"] = def.tintHue;
+		j["highlightHue"] = std::clamp(def.highlightHue, 0.0f, 1.0f);
+		j["tintSaturation"] = std::clamp(def.tintSaturation, 0.0f, 1.0f);
+		j["tintOverride"] = def.tintOverride;
+		j["alphaDrivenTint"] = std::clamp(def.alphaDrivenTint, 0.0f, 1.0f);
+		j["tintColorValue"] = std::clamp(def.tintColorValue, 0.0f, 1.0f);
+		j["tintMode"] = def.tintMode;
+		j["tintKeepShading"] = def.tintKeepShading;
+		j["tintSpecularTint"] = def.tintSpecularTint;
+		j["tintThickness"] = def.tintThickness;
+		j["emission"] = def.emission;
+		j["transparency"] = std::clamp(def.transparency, 0.0f, 1.0f);
+		j["overallOpacity"] = std::clamp(def.overallOpacity, 0.0f, 1.0f);
+		return j;
+	}
+
+	void InvalidatePlayerRenderPassesImpl()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* root = player ? player->Get3D() : nullptr;
+		if (!root) {
+			return;
+		}
+		std::vector<RE::NiAVObject*> pending{ root };
+		while (!pending.empty()) {
+			auto* object = pending.back();
+			pending.pop_back();
+			if (!object) {
+				continue;
+			}
+			if (auto* geometry = netimmerse_cast<RE::BSGeometry*>(object)) {
+				if (auto* property = geometry->lightingShaderProp_cast()) {
+					property->DoClearRenderPasses();
+				}
+			}
+			if (auto* node = object->AsNode()) {
+				for (const auto& child : node->GetChildren()) {
+					pending.push_back(child.get());
+				}
+			}
+		}
+	}
+
 	struct BSStockingShader_SetupGeometry
 	{
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
@@ -473,13 +577,13 @@ namespace
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base)) {
-						if (const auto* def = feature.FindDefinition(base)) {
-						if (def->dataTexture) {
-							ID3D11ShaderResourceView* srv = def->dataTexture->srv.get();
+						if (const auto* preset = feature.FindPresetForMaterial(base)) {
+						if (preset->dataTexture) {
+							ID3D11ShaderResourceView* srv = preset->dataTexture->srv.get();
 							globals::d3d::context->PSSetShaderResources(104, 1, &srv);
 						}
 
-						const Texture2D* knit = def->knitCustom ? def->knitCustom.get() : feature.knitNeutral.get();
+						const Texture2D* knit = preset->knitCustom ? preset->knitCustom.get() : feature.knitNeutral.get();
 						if (knit) {
 							ID3D11ShaderResourceView* knitSrv = knit->srv.get();
 							globals::d3d::context->PSSetShaderResources(107, 1, &knitSrv);
@@ -751,15 +855,22 @@ void StockingMaterial::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	previewActive = settings.previewMode;
+	if (!presets.empty()) {
+		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+	}
 	if (!definitions.empty()) {
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 		RebuildDataTextures();
+		LoadExportedBindings();
 	}
 }
 
 void StockingMaterial::SaveSettings(json& o_json)
 {
 	settings.previewMode = previewActive;
+	if (!presets.empty()) {
+		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+	}
 	if (!definitions.empty()) {
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 	}
@@ -808,6 +919,7 @@ void StockingMaterial::LoadDefinitions()
 			def.sourceFile = entry.path().string();
 			def.name = config.value("name", entry.path().stem().string());
 			def.textures = config.value("textures", std::vector<std::string>{});
+			def.presetId = config.value("preset", std::string{});
 			def.glossiness = config.value("glossiness", def.glossiness);
 			def.specularMult = config.value("specularMult", def.specularMult);
 			def.anisotropy = config.value("anisotropy", def.anisotropy);
@@ -913,21 +1025,145 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 
 void StockingMaterial::RebuildDataTextures()
 {
-	for (auto& def : definitions) {
-		def.dataTexture = CreateDataTexture(def);
-		def.dataSnapshot = MakeStockingParams(def, previewActive);
+	for (auto& preset : presets) {
+		preset.dataTexture = CreateDataTexture(preset);
+		preset.dataSnapshot = MakeStockingParams(preset, previewActive);
+	}
+}
+
+void StockingMaterial::LoadPresets()
+{
+	presets.clear();
+	const std::filesystem::path dir = std::filesystem::path("Data") / "StockingMaterials" / "Presets";
+	std::error_code ec;
+	if (std::filesystem::exists(dir, ec) && std::filesystem::is_directory(dir, ec)) {
+		for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+			if (ec) {
+				break;
+			}
+			if (!entry.is_regular_file() || entry.path().extension() != ".json") {
+				continue;
+			}
+			try {
+				std::ifstream stream(entry.path());
+				if (!stream) {
+					throw std::runtime_error("cannot open preset file");
+				}
+				json config;
+				stream >> config;
+				StockingDefinition preset;
+				preset.sourceFile = entry.path().string();
+				preset.presetId = config.value("preset", entry.path().stem().string());
+				preset.name = config.value("name", preset.presetId);
+				LoadPresetParameters(config, preset);
+				presets.push_back(std::move(preset));
+			} catch (const std::exception& e) {
+				logger::warn("[StockingMaterial] failed to load preset {}: {}", entry.path().string(), e.what());
+			}
+		}
+	}
+
+	if (presets.empty()) {
+		StockingDefinition preset;
+		preset.presetId = "preset_1";
+		preset.name = "Preset 1";
+		preset.sourceFile = (dir / "preset_1.json").generic_string();
+		if (!definitions.empty()) {
+			CopyDefinitionParameters(definitions[0], preset);
+		}
+		preset.presetId = "preset_1";
+		preset.name = "Preset 1";
+		preset.sourceFile = (dir / "preset_1.json").generic_string();
+		SaveDefinition(preset);
+		presets.push_back(std::move(preset));
+	}
+
+	std::sort(presets.begin(), presets.end(), [](const StockingDefinition& a, const StockingDefinition& b) {
+		return a.presetId < b.presetId;
+	});
+
+	if (!presets.empty()) {
+		for (auto& def : definitions) {
+			if (def.presetId.empty() || !FindPreset(def.presetId)) {
+				def.presetId = presets.front().presetId;
+			}
+		}
+	}
+}
+
+bool StockingMaterial::LoadExportedBindings()
+{
+	exportedEquipment.clear();
+	exportedPresets.clear();
+	exportedByTexture.clear();
+	exportedBindingsLoaded = false;
+
+	const std::filesystem::path path = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "StockingBindings.json";
+	std::ifstream stream(path);
+	if (!stream) {
+		return false;
+	}
+
+	try {
+		json root;
+		stream >> root;
+		for (const auto& p : root.value("presets", json::array())) {
+			StockingDefinition preset;
+			preset.presetId = p.value("id", p.value("preset", std::string{}));
+			preset.name = p.value("name", preset.presetId);
+			LoadPresetParameters(p, preset);
+			if (preset.presetId.empty()) {
+				continue;
+			}
+			if (!preset.knitCustomPath.empty()) {
+				LoadCustomKnit(preset);
+			}
+			preset.dataTexture = CreateDataTexture(preset);
+			preset.dataSnapshot = MakeStockingParams(preset, previewActive);
+			exportedPresets.push_back(std::move(preset));
+		}
+		for (const auto& e : root.value("equipment", json::array())) {
+			StockingDefinition item;
+			item.name = e.value("name", std::string{});
+			item.presetId = e.value("preset", std::string{});
+			const auto baseColors = e.value("baseColors", std::vector<std::string>{});
+			for (const auto& texture : baseColors) {
+				item.textures.push_back(NormalizeTexturePath(texture));
+			}
+			if (item.textures.empty()) {
+				continue;
+			}
+			exportedEquipment.push_back(std::move(item));
+		}
+		for (std::size_t i = 0; i < exportedEquipment.size(); ++i) {
+			for (const auto& texture : exportedEquipment[i].textures) {
+				exportedByTexture.try_emplace(texture, i);
+			}
+		}
+		exportedBindingsLoaded = !exportedEquipment.empty() && !exportedPresets.empty();
+		logger::info("[StockingMaterial] loaded exported bindings: {} equipment, {} presets", exportedEquipment.size(), exportedPresets.size());
+		return exportedBindingsLoaded;
+	} catch (const std::exception& e) {
+		logger::warn("[StockingMaterial] failed to load exported bindings: {}", e.what());
+		exportedEquipment.clear();
+		exportedPresets.clear();
+		exportedByTexture.clear();
+		exportedBindingsLoaded = false;
+		return false;
 	}
 }
 
 bool StockingMaterial::ReloadDefinitions()
 {
 	LoadDefinitions();
-	for (auto& def : definitions) {
-		if (!def.knitCustomPath.empty()) {
-			LoadCustomKnit(def);
+	LoadPresets();
+	for (auto& preset : presets) {
+		if (!preset.knitCustomPath.empty()) {
+			LoadCustomKnit(preset);
 		}
 	}
 	RebuildDataTextures();
+	LoadExportedBindings();
 	return loadedDefinitions;
 }
 
@@ -941,11 +1177,54 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 		return nullptr;
 	}
 	const std::string normalized = NormalizeTexturePath(name);
-	// Each equipped material always resolves its own definition. Selecting a preview
-	// target only chooses which definition is edited/exported; it must not turn other
-	// outfits' shaders on or off (that cached pass state cannot be undone reliably).
+	// Live Preview resolves the editable equipment/preset state. Replacement + Runtime
+	// resolves the exported binding list so the final appearance comes from the export.
+	if (!previewActive && exportedBindingsLoaded) {
+		const auto it = exportedByTexture.find(normalized);
+		return it != exportedByTexture.end() ? &exportedEquipment[it->second] : nullptr;
+	}
 	const auto it = byTexture.find(normalized);
 	return it != byTexture.end() ? &definitions[it->second] : nullptr;
+}
+
+const StockingDefinition* StockingMaterial::FindPreset(const std::string& a_id) const
+{
+	if (presets.empty()) {
+		return nullptr;
+	}
+	if (a_id.empty()) {
+		return &presets.front();
+	}
+	for (const auto& preset : presets) {
+		if (_stricmp(preset.presetId.c_str(), a_id.c_str()) == 0) {
+			return &preset;
+		}
+	}
+	return nullptr;
+}
+
+const StockingDefinition* StockingMaterial::FindExportedPreset(const std::string& a_id) const
+{
+	if (exportedPresets.empty()) {
+		return nullptr;
+	}
+	for (const auto& preset : exportedPresets) {
+		if (_stricmp(preset.presetId.c_str(), a_id.c_str()) == 0) {
+			return &preset;
+		}
+	}
+	return nullptr;
+}
+
+const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	if (const auto* def = FindDefinition(a_material)) {
+		if (!previewActive && exportedBindingsLoaded) {
+			return FindExportedPreset(def->presetId);
+		}
+		return FindPreset(def->presetId);
+	}
+	return nullptr;
 }
 
 bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
@@ -965,7 +1244,7 @@ bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterial
 		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
 		return false;
 	}
-	return FindDefinition(a_material) != nullptr;
+	return FindPresetForMaterial(a_material) != nullptr;
 }
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
@@ -1010,6 +1289,9 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 
 void StockingMaterial::ScanEquippedGarments()
 {
+	RemoveProvisionalTarget();
+	previewTargetName.clear();
+	previewTargetTextures.clear();
 	scanEntries.clear();
 	scanStatus.clear();
 	targetStatus.clear();
@@ -1060,9 +1342,10 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	std::sort(textures.begin(), textures.end());
 
 	StockingDefinition newDef;
-	if (!definitions.empty()) {
-		const int current = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
-		CopyDefinitionParameters(definitions[current], newDef);
+	if (!presets.empty()) {
+		const int currentPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+		CopyDefinitionParameters(presets[currentPreset], newDef);
+		newDef.presetId = presets[currentPreset].presetId;
 	}
 
 	std::string label = a_entry.name;
@@ -1106,13 +1389,146 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	return index;
 }
 
+void StockingMaterial::InvalidatePlayerRenderPasses()
+{
+	InvalidatePlayerRenderPassesImpl();
+}
+
+void StockingMaterial::RebuildTextureIndex()
+{
+	byTexture.clear();
+	for (std::size_t i = 0; i < definitions.size(); ++i) {
+		if (definitions[i].provisional) {
+			continue;
+		}
+		for (const auto& texture : definitions[i].textures) {
+			byTexture.try_emplace(texture, i);
+		}
+	}
+	// The scan-preview equipment deliberately overrides its target textures.
+	for (std::size_t i = 0; i < definitions.size(); ++i) {
+		if (!definitions[i].provisional) {
+			continue;
+		}
+		for (const auto& texture : definitions[i].textures) {
+			byTexture[texture] = i;
+		}
+	}
+}
+
+int StockingMaterial::CreateProvisionalTarget(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures)
+{
+	RemoveProvisionalTarget();
+	if (a_textures.empty()) {
+		return -1;
+	}
+	std::vector<std::string> textures(a_textures.begin(), a_textures.end());
+	std::sort(textures.begin(), textures.end());
+
+	StockingDefinition newDef;
+	if (!presets.empty()) {
+		const int currentPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+		CopyDefinitionParameters(presets[currentPreset], newDef);
+		newDef.presetId = presets[currentPreset].presetId;
+	}
+
+	std::string label = a_entry.name;
+	const auto firstNonSpace = label.find_first_not_of(" \t\r\n");
+	const auto lastNonSpace = label.find_last_not_of(" \t\r\n");
+	label = firstNonSpace == std::string::npos ? std::string{} : label.substr(firstNonSpace, lastNonSpace - firstNonSpace + 1);
+	if (label.empty() || label.front() == '(') {
+		auto normalized = NormalizeTexturePath(a_entry.textures.empty() ? std::string{} : a_entry.textures.front());
+		const std::string pathStem = std::filesystem::path(normalized).stem().string();
+		if (!pathStem.empty()) {
+			label = pathStem;
+		}
+	}
+	if (label.empty()) {
+		label = "target";
+	}
+	newDef.name = label + " (preview)";
+	newDef.textures = std::move(textures);
+	newDef.provisional = true;
+	newDef.sourceFile.clear();
+
+	const int index = static_cast<int>(definitions.size());
+	definitions.push_back(std::move(newDef));
+	RebuildTextureIndex();
+	InvalidatePlayerRenderPasses();
+	logger::info("[StockingMaterial] preview candidate '{}' uses preset '{}'", label, definitions[index].presetId);
+	return index;
+}
+
+void StockingMaterial::RemoveProvisionalTarget()
+{
+	bool removed = false;
+	for (auto it = definitions.begin(); it != definitions.end();) {
+		if (it->provisional) {
+			it = definitions.erase(it);
+			removed = true;
+		} else {
+			++it;
+		}
+	}
+	if (removed) {
+		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, std::max(0, static_cast<int>(definitions.size()) - 1));
+		RebuildTextureIndex();
+		InvalidatePlayerRenderPasses();
+	}
+}
+
+bool StockingMaterial::CommitProvisionalTarget(std::string& a_outPath)
+{
+	a_outPath.clear();
+	int provisionalIndex = -1;
+	for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
+		if (definitions[i].provisional) {
+			provisionalIndex = i;
+			break;
+		}
+	}
+	if (provisionalIndex < 0) {
+		return false;
+	}
+
+	auto& def = definitions[provisionalIndex];
+	std::string label = def.name;
+	const std::string suffix = " (preview)";
+	if (label.size() >= suffix.size() && label.ends_with(suffix)) {
+		label.resize(label.size() - suffix.size());
+	}
+	if (!presets.empty()) {
+		const int currentPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+		CopyDefinitionParameters(presets[currentPreset], def);
+		def.presetId = presets[currentPreset].presetId;
+	}
+	std::string seed = label;
+	for (const auto& texture : def.textures) {
+		seed += "|" + texture;
+	}
+	const std::string fileName = std::format("target_{}_{:016X}.json", SanitizeFileComponent(label, "target"), Fnv1a64(seed));
+	def.name = label;
+	def.sourceFile = (std::filesystem::path("Data") / "StockingMaterials" / fileName).generic_string();
+	def.provisional = false;
+	if (!SaveDefinition(def)) {
+		logger::warn("[StockingMaterial] failed to save added equipment '{}'", def.name);
+		def.provisional = true;
+		return false;
+	}
+	RebuildTextureIndex();
+	InvalidatePlayerRenderPasses();
+	settings.selectedDefinition = provisionalIndex;
+	a_outPath = def.sourceFile;
+	logger::info("[StockingMaterial] added equipment '{}' bound to preset '{}' at '{}'", def.name, def.presetId, a_outPath);
+	return true;
+}
+
 void StockingMaterial::SelectScanEntry(int a_index)
 {
 	if (a_index < 0 || a_index >= static_cast<int>(scanEntries.size())) {
 		return;
 	}
 	const auto& entry = scanEntries[a_index];
-
 	std::unordered_set<std::string> entryTextures;
 	for (const auto& texture : entry.textures) {
 		const std::string normalized = NormalizeTexturePath(texture);
@@ -1125,70 +1541,27 @@ void StockingMaterial::SelectScanEntry(int a_index)
 		return;
 	}
 
-	auto definitionMatches = [&](const StockingDefinition& a_definition) {
-		for (const auto& texture : a_definition.textures) {
-			if (entryTextures.find(NormalizeTexturePath(texture)) != entryTextures.end()) {
-				return true;
-			}
-		}
-		return false;
-	};
-
-	int chosen = -1;
-	if (!definitions.empty()) {
-		const int current = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
-		if (definitionMatches(definitions[current])) {
-			chosen = current;
-		} else {
-			for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
-				if (definitionMatches(definitions[i])) {
-					chosen = i;
-					break;
-				}
-			}
-		}
-	}
-	std::unordered_set<std::string> targetTextures;
-	if (chosen < 0) {
-		// Any scanned target is selectable. If no loaded definition owns its BaseColor,
-		// create a new target preset by copying the current definition's parameters.
-		previewActive = true;
-		settings.previewMode = true;
-		chosen = CreateTargetDefinition(entry, entryTextures);
-		if (chosen < 0) {
-			targetStatus = T("feature.stocking_material.target_preset_failed", "Could not create a target preset for this garment.");
-			return;
-		}
-		targetTextures = entryTextures;
-	} else {
-		std::unordered_set<std::string> definitionTextures;
-		for (const auto& texture : definitions[chosen].textures) {
-			definitionTextures.insert(NormalizeTexturePath(texture));
-		}
-		for (const auto& texture : entryTextures) {
-			if (definitionTextures.find(texture) != definitionTextures.end()) {
-				targetTextures.insert(texture);
-			}
-		}
-		if (targetTextures.empty()) {
-			targetStatus = T("feature.stocking_material.target_preset_failed", "Could not create a target preset for this garment.");
-			return;
-		}
-	}
-
-	selectedScanIndex = a_index;
-	previewTargetName = entry.name;
-	previewTargetTextures = std::move(targetTextures);
-	settings.selectedDefinition = chosen;
 	previewActive = true;
 	settings.previewMode = true;
+	RemoveProvisionalTarget();
+	if (presets.empty()) {
+		targetStatus = T("feature.stocking_material.target_preset_failed", "No preset is loaded; add a preset first.");
+		return;
+	}
+	if (CreateProvisionalTarget(entry, entryTextures) < 0) {
+		targetStatus = T("feature.stocking_material.target_preset_failed", "Could not create a target preset for this garment.");
+		return;
+	}
+	selectedScanIndex = a_index;
+	previewTargetName = entry.name;
+	previewTargetTextures = std::move(entryTextures);
 	targetStatus.clear();
-	logger::info("[StockingMaterial] preview target '{}': {} BaseColor path(s), definition '{}'",
-		previewTargetName, previewTargetTextures.size(), definitions[chosen].name);
+	logger::info("[StockingMaterial] scanning preview for '{}' ({} BaseColor path(s)); click Add to activate", previewTargetName, previewTargetTextures.size());
 }
 
 void StockingMaterial::ClearPreviewTarget()
 {
+	RemoveProvisionalTarget();
 	selectedScanIndex = -1;
 	previewTargetName.clear();
 	previewTargetTextures.clear();
@@ -1204,6 +1577,101 @@ std::string StockingMaterial::GetScanEntryDisplayPath(const ScanEntry& a_entry) 
 		}
 	}
 	return a_entry.textures.empty() ? std::string{} : NormalizeTexturePath(a_entry.textures.front());
+}
+
+bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const
+{
+	a_outPath.clear();
+	a_outMarkerCount = 0;
+
+	std::vector<const StockingDefinition*> active;
+	for (const auto& equipment : definitions) {
+		if (!equipment.provisional) {
+			active.push_back(&equipment);
+		}
+	}
+	if (active.empty()) {
+		return false;
+	}
+
+	std::vector<std::string> referencedPresetIds;
+	for (const auto* equipment : active) {
+		if (const auto* preset = FindPreset(equipment->presetId)) {
+			if (std::none_of(referencedPresetIds.begin(), referencedPresetIds.end(), [&](const std::string& id) {
+				return _stricmp(id.c_str(), preset->presetId.c_str()) == 0;
+			})) {
+				referencedPresetIds.push_back(preset->presetId);
+			}
+		} else {
+			logger::warn("[StockingMaterial] export: equipment '{}' has invalid preset '{}'", equipment->name, equipment->presetId);
+			return false;
+		}
+	}
+
+	json root;
+	root["formatVersion"] = 1;
+	root["presets"] = json::array();
+	root["equipment"] = json::array();
+	root["texturesExported"] = false;
+
+	for (const auto& id : referencedPresetIds) {
+		const auto* preset = FindPreset(id);
+		if (!preset) {
+			return false;
+		}
+		json item = ParamsToJson(*preset);
+		item["id"] = preset->presetId;
+		item["name"] = preset->name;
+		root["presets"].push_back(std::move(item));
+	}
+
+	std::size_t markerCount = 0;
+	for (const auto* equipment : active) {
+		std::vector<std::string> baseColors;
+		std::unordered_set<std::string> seen;
+		for (const auto& texture : equipment->textures) {
+			const std::string normalized = NormalizeTexturePath(texture);
+			if (!normalized.empty() && seen.insert(normalized).second) {
+				baseColors.push_back(normalized);
+			}
+		}
+		if (baseColors.empty()) {
+			continue;
+		}
+		std::sort(baseColors.begin(), baseColors.end());
+		json item;
+		item["id"] = std::filesystem::path(equipment->sourceFile).stem().string();
+		item["name"] = equipment->name;
+		item["baseColors"] = baseColors;
+		item["preset"] = equipment->presetId;
+		root["equipment"].push_back(std::move(item));
+
+		std::string markerDir;
+		std::size_t count = 0;
+		if (ExportBaseColorMarkers(equipment->name, baseColors, markerDir, count)) {
+			markerCount += count;
+		}
+	}
+	if (root["equipment"].empty()) {
+		return false;
+	}
+
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed";
+	std::error_code ec;
+	std::filesystem::create_directories(folder, ec);
+	const std::filesystem::path file = folder / "StockingBindings.json";
+	std::ofstream out(file, std::ios::binary | std::ios::trunc);
+	if (!out) {
+		return false;
+	}
+	out << root.dump(2) << "\n";
+	if (!out) {
+		return false;
+	}
+	a_outPath = file.generic_string();
+	a_outMarkerCount = markerCount;
+	logger::info("[StockingMaterial] exported bindings '{}' ({} equipment, {} presets, {} markers)", a_outPath, root["equipment"].size(), root["presets"].size(), markerCount);
+	return true;
 }
 
 bool StockingMaterial::ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const
@@ -1348,6 +1816,9 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	json config;
 	config["name"] = a_definition.name;
 	config["textures"] = a_definition.textures;
+	if (!a_definition.presetId.empty()) {
+		config["preset"] = a_definition.presetId;
+	}
 	config["glossiness"] = a_definition.glossiness;
 	config["specularMult"] = a_definition.specularMult;
 	config["anisotropy"] = a_definition.anisotropy;
@@ -1399,31 +1870,195 @@ void StockingMaterial::DrawSettings()
 		RefreshCustomNormals();
 	}
 
-	Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.definitions", "Material Definitions"));
+	if (!presets.empty()) {
+		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+	} else {
+		settings.selectedPreset = 0;
+	}
+
+	auto addPreset = [&]() {
+		if (presets.empty()) {
+			return;
+		}
+		StockingDefinition newPreset;
+		CopyDefinitionParameters(presets[settings.selectedPreset], newPreset);
+		const std::filesystem::path presetDir = std::filesystem::path("Data") / "StockingMaterials" / "Presets";
+		std::error_code ec;
+		std::filesystem::create_directories(presetDir, ec);
+		int number = 1;
+		std::string presetId;
+		std::filesystem::path presetPath;
+		for (;; ++number) {
+			presetId = std::format("preset_{}", number);
+			presetPath = presetDir / (presetId + ".json");
+			const bool idExists = std::any_of(presets.begin(), presets.end(), [&](const StockingDefinition& p) {
+				return _stricmp(p.presetId.c_str(), presetId.c_str()) == 0;
+			});
+			if (!idExists && !std::filesystem::exists(presetPath, ec)) {
+				break;
+			}
+		}
+		newPreset.presetId = presetId;
+		newPreset.name = std::format("Preset {}", number);
+		newPreset.sourceFile = presetPath.generic_string();
+		if (!SaveDefinition(newPreset)) {
+			presetStatus = std::format("failed to save preset {}", newPreset.name);
+			presetStatusOk = false;
+			return;
+		}
+		if (!newPreset.knitCustomPath.empty()) {
+			LoadCustomKnit(newPreset);
+		}
+		newPreset.dataTexture = CreateDataTexture(newPreset);
+		newPreset.dataSnapshot = MakeStockingParams(newPreset, previewActive);
+		presets.push_back(std::move(newPreset));
+		settings.selectedPreset = static_cast<int>(presets.size()) - 1;
+		presetStatus = std::format("added {}", presets.back().name);
+		presetStatusOk = true;
+		logger::info("[StockingMaterial] added preset '{}'", presets.back().name);
+	};
+
+	auto deleteCurrentPreset = [&]() {
+		if (presets.empty()) {
+			return;
+		}
+		const auto& preset = presets[settings.selectedPreset];
+		const bool used = std::any_of(definitions.begin(), definitions.end(), [&](const StockingDefinition& equipment) {
+			return !equipment.provisional && _stricmp(equipment.presetId.c_str(), preset.presetId.c_str()) == 0;
+		});
+		if (used) {
+			presetStatus = std::format("'{}' is still used by active equipment; unassign it first", preset.name);
+			presetStatusOk = false;
+			return;
+		}
+		if (presets.size() <= 1) {
+			presetStatus = "cannot delete the last preset";
+			presetStatusOk = false;
+			return;
+		}
+		std::error_code ec;
+		std::filesystem::remove(preset.sourceFile, ec);
+		const std::string removedName = preset.name;
+		presets.erase(presets.begin() + settings.selectedPreset);
+		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+		presetStatus = std::format("removed {}", removedName);
+		presetStatusOk = true;
+		logger::info("[StockingMaterial] deleted preset '{}'", removedName);
+	};
+
+	// ------------------------------------------------------------------ presets
+	{
+		Util::SectionCard presetsCard("##StockingPresets", ICON_TI_PALETTE, T("feature.stocking_material.presets", "Presets"));
+		if (presets.empty()) {
+			ImGui::TextDisabled("%s", T("feature.stocking_material.presets_empty", "No presets loaded."));
+		} else {
+			for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+				ImGui::PushID(i);
+				const bool selected = settings.selectedPreset == i;
+				if (selected) {
+					ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+				}
+				if (Util::Button(presets[i].name.c_str())) {
+					settings.selectedPreset = i;
+				}
+				if (selected) {
+					ImGui::PopStyleColor();
+				}
+				ImGui::PopID();
+				if (i + 1 < static_cast<int>(presets.size()) && (i + 1) % 4 != 0) {
+					ImGui::SameLine();
+				}
+			}
+			ImGui::PushID("StockingPresetActions");
+			if (Util::Button(T("feature.stocking_material.add_preset", "+ Add Preset"))) {
+				addPreset();
+			}
+			ImGui::SameLine();
+			if (Util::Button(T("feature.stocking_material.delete_preset", "Delete Current Preset"))) {
+				deleteCurrentPreset();
+			}
+			ImGui::PopID();
+		}
+		if (!presetStatus.empty()) {
+			Util::StatusBanner(presetStatusOk ? ICON_TI_CHECK : ICON_TI_ALERT_TRIANGLE, presetStatus.c_str(),
+				presetStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+		}
+	}
+
+	Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.active_equipment", "Active Equipment"));
 
 	ImGui::TextWrapped("%s", status.c_str());
 	if (Util::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
 		ReloadDefinitions();
+		presetStatus.clear();
 	}
-	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads Data\\StockingMaterials\\*.json. Each definition matches one or more diffuse texture paths."), false);
+	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each equipment row resolves its own BaseColor paths and selected preset."), false);
 
 	if (definitions.empty()) {
-		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No definitions loaded."));
+		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded."));
 		return;
 	}
 
+	int deleteEquipmentIndex = -1;
 	for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
+		if (definitions[i].provisional) {
+			continue;
+		}
 		ImGui::PushID(i);
-		if (Util::TableRowSelectable(definitions[i].name.c_str(), settings.selectedDefinition == i, 0)) {
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float nameWidth = std::max(120.0f, available - 250.0f);
+		if (ImGui::Selectable(definitions[i].name.c_str(), settings.selectedDefinition == i, 0, ImVec2(nameWidth, ImGui::GetFrameHeight()))) {
 			settings.selectedDefinition = i;
 		}
+		ImGui::SameLine();
+		const StockingDefinition* boundPreset = FindPreset(definitions[i].presetId);
+		ImGui::SetNextItemWidth(150.0f);
+		if (ImGui::BeginCombo("##equipmentPreset", boundPreset ? boundPreset->name.c_str() : "(none)")) {
+			for (int p = 0; p < static_cast<int>(presets.size()); ++p) {
+				const bool selected = boundPreset && _stricmp(boundPreset->presetId.c_str(), presets[p].presetId.c_str()) == 0;
+				if (ImGui::Selectable(presets[p].name.c_str(), selected)) {
+					definitions[i].presetId = presets[p].presetId;
+					SaveDefinition(definitions[i]);
+				}
+				if (selected) {
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SameLine();
+		if (Util::Button(T("feature.stocking_material.delete_equipment", "Delete"))) {
+			deleteEquipmentIndex = i;
+		}
 		ImGui::PopID();
+	}
+	if (deleteEquipmentIndex >= 0) {
+		std::error_code ec;
+		if (!definitions[deleteEquipmentIndex].sourceFile.empty()) {
+			std::filesystem::remove(definitions[deleteEquipmentIndex].sourceFile, ec);
+		}
+		definitions.erase(definitions.begin() + deleteEquipmentIndex);
+		byTexture.clear();
+		for (std::size_t i = 0; i < definitions.size(); ++i) {
+			for (const auto& texture : definitions[i].textures) {
+				byTexture.try_emplace(texture, i);
+			}
+		}
+		loadedDefinitions = !definitions.empty();
+		if (!definitions.empty()) {
+			settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+		}
+		InvalidatePlayerRenderPasses();
+	}
+	if (definitions.empty()) {
+		settings.selectedDefinition = 0;
+		return;
 	}
 	settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 
 	// ------------------------------------------------------------------ target garment
 	{
-		Util::SectionCard card("##StockingTargetGarment", ICON_TI_CROSSHAIR, T("feature.stocking_material.target_garment", "Target Garment"));
+		Util::SectionCard card("##StockingTargetGarment", ICON_TI_CROSSHAIR, T("feature.stocking_material.target_garment", "Scan Equipped Garments"));
 		ImGui::PushID("StockingTargetGarment");
 		if (Util::Button(T("feature.stocking_material.scan_garments", "Scan equipped garments"))) {
 			ScanEquippedGarments();
@@ -1433,9 +2068,9 @@ void StockingMaterial::DrawSettings()
 			ImGui::TextDisabled("%s", scanStatus.c_str());
 		}
 		if (scanEntries.empty()) {
-			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to start previewing it with the current definition's sliders."), false);
+			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
 		} else {
-			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Selecting any equipped garment makes it the edit/export target. When no definition contains its BaseColor, a new target preset is created from the current parameters. Each definition is its own preset; other equipped outfits keep their own definitions."), false);
+			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it."), false);
 			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
 				const auto& entry = scanEntries[i];
 				ImGui::PushID(i);
@@ -1455,45 +2090,46 @@ void StockingMaterial::DrawSettings()
 			ImGui::Separator();
 			ImGui::TextWrapped("%s: %s", T("feature.stocking_material.preview_target_current", "Preview target"), previewTargetName.c_str());
 			ImGui::TextDisabled(T("feature.stocking_material.preview_target_count", "%u BaseColor path(s) in the active target"), static_cast<unsigned>(previewTargetTextures.size()));
-			if (Util::Button(T("feature.stocking_material.clear_target", "Clear Target"))) {
+			const bool hasProvisional = std::any_of(definitions.begin(), definitions.end(), [](const StockingDefinition& d) {
+				return d.provisional;
+			});
+			ImGui::BeginDisabled(!hasProvisional);
+			if (Util::Button(T("feature.stocking_material.add_equipment", "Add to Active Equipment"))) {
+				std::string addedPath;
+				if (CommitProvisionalTarget(addedPath)) {
+					presetStatus = std::format("added equipment {}", std::filesystem::path(addedPath).filename().string());
+					presetStatusOk = true;
+				} else {
+					presetStatus = "failed to add equipment";
+					presetStatusOk = false;
+				}
+			}
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			if (Util::Button(T("feature.stocking_material.clear_target", "Clear Preview"))) {
 				ClearPreviewTarget();
 			}
 		}
 		ImGui::PopID();
 	}
 
-	StockingDefinition& def = definitions[settings.selectedDefinition];
-	ImGui::TextDisabled("%s", def.textures.empty() ? "" : def.textures.front().c_str());
+	settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+	StockingDefinition& def = presets[settings.selectedPreset];
 
 	auto runExport = [&](bool a_exportTextures) {
-		std::vector<std::string> textures;
-		std::string label;
-		if (!previewTargetTextures.empty()) {
-			textures.reserve(previewTargetTextures.size());
-			for (const auto& texture : previewTargetTextures) {
-				textures.push_back(texture);
-			}
-			std::sort(textures.begin(), textures.end());
-			label = previewTargetName;
-		} else {
-			textures = def.textures;
-			label = def.name;
-		}
-		std::string outDir;
+		std::string outPath;
 		std::size_t markerCount = 0;
-		const bool markersOk = ExportBaseColorMarkers(label, textures, outDir, markerCount);
-		std::string assetPath;
-		// Texture baking is not implemented yet; both actions always refresh markers + parameters.
-		const bool assetOk = markersOk && ExportMaterialAsset(def, label, textures, false, assetPath);
-		if (markersOk && assetOk) {
+		const bool ok = ExportBindings(outPath, markerCount);
+		if (ok) {
+			LoadExportedBindings();
 			exportStatus = a_exportTextures
-			    ? std::format("Exported {} BaseColor marker(s) + material {}; texture baking is not implemented yet", markerCount, std::filesystem::path(assetPath).filename().string())
-			    : std::format("Exported {} BaseColor marker(s) + material {} for '{}'", markerCount, std::filesystem::path(assetPath).filename().string(), label);
+			    ? std::format("Exported bindings {} ({} marker(s)); texture baking is not implemented yet", std::filesystem::path(outPath).filename().string(), markerCount)
+			    : std::format("Exported active equipment + preset bindings to {} ({} marker(s))", outPath, markerCount);
 			exportStatusOk = true;
 			exportStatusPending = a_exportTextures;
-			logger::info("[StockingMaterial] {}: {} marker(s), material '{}'", a_exportTextures ? "export textures (bake pending)" : "export marker + parameters", markerCount, assetPath);
+			logger::info("[StockingMaterial] {}: {} marker(s), bindings '{}'", a_exportTextures ? "export textures (bake pending)" : "export marker + parameters", markerCount, outPath);
 		} else {
-			exportStatus = "BaseColor marker / material asset export FAILED";
+			exportStatus = "Export FAILED (no active equipment or invalid preset binding)";
 			exportStatusOk = false;
 			exportStatusPending = false;
 		}
@@ -1532,11 +2168,14 @@ void StockingMaterial::DrawSettings()
 			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
 				previewActive = false;
 				settings.previewMode = false;
+				LoadExportedBindings();
+				InvalidatePlayerRenderPasses();
 			}
 		} else {
 			if (Util::Button(T("feature.stocking_material.start_preview", "Start Preview"))) {
 				previewActive = true;
 				settings.previewMode = true;
+				InvalidatePlayerRenderPasses();
 			}
 		}
 		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Use the Export section for markers, parameters, and (when implemented) baked textures."), false);
@@ -1739,7 +2378,7 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ save
 	{
 		Util::SectionCard card("##StockingSave", ICON_TI_DEVICE_FLOPPY, T("feature.stocking_material.save", "Save"));
-		if (Util::Button(T("feature.stocking_material.save_button", "Save definition"))) {
+		if (Util::Button(T("feature.stocking_material.save_button", "Save preset"))) {
 			const bool ok = SaveDefinition(def);
 			saveStatus = ok ? std::format("saved {}", std::filesystem::path(def.sourceFile).filename().string()) : "save FAILED";
 			saveStatusOk = ok;
@@ -1752,11 +2391,18 @@ void StockingMaterial::DrawSettings()
 
 	// Runtime Shader stays editable in standby. Rebuild every definition's parameter
 	// texture when its values change, including the bake-preview gate toggled by Stop/Start.
-	for (auto& definition : definitions) {
-		const auto values = MakeStockingParams(definition, previewActive);
-		if (values != definition.dataSnapshot || !definition.dataTexture) {
-			definition.dataTexture = CreateDataTexture(definition);
-			definition.dataSnapshot = values;
+	for (auto& preset : presets) {
+		const auto values = MakeStockingParams(preset, previewActive);
+		if (values != preset.dataSnapshot || !preset.dataTexture) {
+			preset.dataTexture = CreateDataTexture(preset);
+			preset.dataSnapshot = values;
+		}
+	}
+	for (auto& preset : exportedPresets) {
+		const auto values = MakeStockingParams(preset, previewActive);
+		if (values != preset.dataSnapshot || !preset.dataTexture) {
+			preset.dataTexture = CreateDataTexture(preset);
+			preset.dataSnapshot = values;
 		}
 	}
 }

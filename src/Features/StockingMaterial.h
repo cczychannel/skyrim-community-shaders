@@ -59,6 +59,8 @@ struct StockingDefinition
 	bool knitFlipY = false;
 
 	std::string sourceFile;  // JSON file this definition was loaded from
+	std::string presetId;    // equipment: bound preset id; preset: own stable id
+	bool provisional = false;  // transient scan-preview equipment (not persisted)
 	eastl::unique_ptr<Texture2D> knitCustom;
 	float knitPeriodTexels = 0.0f;
 	std::uint32_t knitTextureWidth = 0;
@@ -99,6 +101,13 @@ public:
 
 	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Returns the preset bound to the equipment matching this material. */
+	const StockingDefinition* FindPresetForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Finds a preset by its stable id. */
+	const StockingDefinition* FindPreset(const std::string& a_id) const;
+	const StockingDefinition* FindExportedPreset(const std::string& a_id) const;
+	bool ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const;
+	bool LoadExportedBindings();
 	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
 	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
@@ -112,7 +121,12 @@ public:
 	static void EndRenderPass();
 	static bool IsStockingRenderPassActive();
 
-	std::vector<StockingDefinition> definitions;
+	std::vector<StockingDefinition> definitions;  // active equipment entries
+	std::vector<StockingDefinition> presets;      // pure parameter presets
+	std::vector<StockingDefinition> exportedEquipment;  // runtime bindings loaded from export
+	std::vector<StockingDefinition> exportedPresets;
+	std::unordered_map<std::string, std::size_t> exportedByTexture;
+	bool exportedBindingsLoaded = false;
 	std::unordered_map<std::string, std::size_t> byTexture;
 	std::string status;
 	bool loadedDefinitions = false;
@@ -124,6 +138,7 @@ public:
 	struct Settings
 	{
 		int selectedDefinition = 0;
+		int selectedPreset = 0;
 		bool previewMode = true;  // true = live Preview (persistent), false = Replacement + Runtime
 	} settings;
 
@@ -135,6 +150,8 @@ public:
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string exportStatus;
 	bool exportStatusOk = true;
+	std::string presetStatus;
+	bool presetStatusOk = true;
 	bool exportStatusPending = false;
 	bool customNormalsScanned = false;
 	int selectedScanIndex = -1;
@@ -154,6 +171,7 @@ public:
 
 private:
 	void LoadDefinitions();
+	void LoadPresets();
 	void RebuildDataTextures();
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
@@ -162,6 +180,11 @@ private:
 	bool ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, bool a_texturesExported, std::string& a_outPath) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
+	int CreateProvisionalTarget(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
+	bool CommitProvisionalTarget(std::string& a_outPath);
+	void RemoveProvisionalTarget();
+	void RebuildTextureIndex();
+	void InvalidatePlayerRenderPasses();
 	int CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
 	void RefreshCustomNormals();
