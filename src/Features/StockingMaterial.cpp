@@ -1155,7 +1155,7 @@ bool StockingMaterial::ExportBaseColorMarkers(const std::string& a_label, const 
 	return a_outCount > 0;
 }
 
-bool StockingMaterial::ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outPath) const
+bool StockingMaterial::ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, bool a_texturesExported, std::string& a_outPath) const
 {
 	a_outPath.clear();
 
@@ -1232,6 +1232,7 @@ bool StockingMaterial::ExportMaterialAsset(const StockingDefinition& a_definitio
 	asset["sourceDefinition"] = std::filesystem::path(a_definition.sourceFile).filename().string();
 	asset["baseColors"] = baseColors;
 	asset["markers"] = markerFiles;
+	asset["texturesExported"] = a_texturesExported;
 	asset["preview"] = preview;
 	asset["runtime"] = runtime;
 
@@ -1344,7 +1345,7 @@ void StockingMaterial::DrawSettings()
 		if (scanEntries.empty()) {
 			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to start previewing it with the current definition's sliders."), false);
 		} else {
-			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select one equipped garment to start preview mode. Output Textures exports markers for the selected garment's BaseColor paths."), false);
+			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select one equipped garment to start preview mode. Export Marker + Parameters exports markers and the material parameter asset for the selected garment."), false);
 			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
 				const auto& entry = scanEntries[i];
 				ImGui::PushID(i);
@@ -1374,7 +1375,7 @@ void StockingMaterial::DrawSettings()
 	StockingDefinition& def = definitions[settings.selectedDefinition];
 	ImGui::TextDisabled("%s", def.textures.empty() ? "" : def.textures.front().c_str());
 
-	auto requestTextureExport = [&]() {
+	auto runExport = [&](bool a_exportTextures) {
 		std::vector<std::string> textures;
 		std::string label;
 		if (!previewTargetTextures.empty()) {
@@ -1392,16 +1393,26 @@ void StockingMaterial::DrawSettings()
 		std::size_t markerCount = 0;
 		const bool markersOk = ExportBaseColorMarkers(label, textures, outDir, markerCount);
 		std::string assetPath;
-		const bool assetOk = markersOk && ExportMaterialAsset(def, label, textures, assetPath);
-		exportStatus = (markersOk && assetOk)
-		    ? std::format("Exported {} BaseColor marker(s) + material {} for '{}'", markerCount, std::filesystem::path(assetPath).filename().string(), label)
-		    : "BaseColor marker / material asset export FAILED";
-		exportStatusOk = markersOk && assetOk;
+		// Texture baking is not implemented yet; both actions always refresh markers + parameters.
+		const bool assetOk = markersOk && ExportMaterialAsset(def, label, textures, false, assetPath);
+		if (markersOk && assetOk) {
+			exportStatus = a_exportTextures
+			    ? std::format("Exported {} BaseColor marker(s) + material {}; texture baking is not implemented yet", markerCount, std::filesystem::path(assetPath).filename().string())
+			    : std::format("Exported {} BaseColor marker(s) + material {} for '{}'", markerCount, std::filesystem::path(assetPath).filename().string(), label);
+			exportStatusOk = true;
+			exportStatusPending = a_exportTextures;
+			logger::info("[StockingMaterial] {}: {} marker(s), material '{}'", a_exportTextures ? "export textures (bake pending)" : "export marker + parameters", markerCount, assetPath);
+		} else {
+			exportStatus = "BaseColor marker / material asset export FAILED";
+			exportStatusOk = false;
+			exportStatusPending = false;
+		}
 	};
 	auto drawExportStatus = [&]() {
 		if (!exportStatus.empty()) {
-			Util::StatusBanner(ICON_TI_FILE_EXPORT, exportStatus.c_str(),
-				exportStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+			const ImVec4 color = !exportStatusOk ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
+			    : (exportStatusPending ? ImVec4(1.0f, 0.72f, 0.25f, 1.0f) : ImVec4(0.2f, 0.8f, 0.2f, 1.0f));
+			Util::StatusBanner(ICON_TI_FILE_EXPORT, exportStatus.c_str(), color);
 		}
 	};
 
@@ -1438,11 +1449,7 @@ void StockingMaterial::DrawSettings()
 				settings.previewMode = true;
 			}
 		}
-		ImGui::SameLine();
-		if (Util::Button(T("feature.stocking_material.output_textures", "Output Textures"))) {
-			requestTextureExport();
-		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Output Textures exports BaseColor markers + a material parameter asset."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Use the Export section for markers, parameters, and (when implemented) baked textures."), false);
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
@@ -1451,6 +1458,19 @@ void StockingMaterial::DrawSettings()
 		if (!previewActive) {
 			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Replacement + Runtime mode — bake/texture preview off; Runtime Shader stays active."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}
+	}
+
+	// ------------------------------------------------------------------ export
+	{
+		Util::SectionCard card("##StockingExport", ICON_TI_FILE_EXPORT, T("feature.stocking_material.export_section", "Export"));
+		if (Util::Button(T("feature.stocking_material.export_marker_params", "Export Marker + Parameters"))) {
+			runExport(false);
+		}
+		ImGui::SameLine();
+		if (Util::Button(T("feature.stocking_material.export_textures", "Export Textures"))) {
+			runExport(true);
+		}
+		Util::SettingHint(T("feature.stocking_material.export_hint", "Export Marker + Parameters writes BaseColor markers and the material parameter asset without baking textures. Export Textures is the separate baked-texture path; it also writes the same markers and parameters and will add baked BaseColor/Normal when the baker is implemented."), false);
 		drawExportStatus();
 	}
 

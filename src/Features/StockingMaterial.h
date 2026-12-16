@@ -135,6 +135,7 @@ public:
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string exportStatus;
 	bool exportStatusOk = true;
+	bool exportStatusPending = false;
 	bool customNormalsScanned = false;
 	int selectedScanIndex = -1;
 	std::string previewTargetName;
@@ -158,7 +159,7 @@ private:
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
 	bool ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const;
-	bool ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outPath) const;
+	bool ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, bool a_texturesExported, std::string& a_outPath) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
