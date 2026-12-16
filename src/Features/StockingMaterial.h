@@ -103,6 +103,8 @@ public:
 
 	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Finds a live Active Equipment definition (never a provisional scan target) by diffuse texture. */
+	const StockingDefinition* FindActiveDefinitionByMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Resolves the definition by the geometry's player-3D garment subtree first, then by diffuse texture. */
 	const StockingDefinition* FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Returns the preset bound to the equipment matching this material. */
