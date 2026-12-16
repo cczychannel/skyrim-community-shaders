@@ -135,6 +135,9 @@ public:
 	std::string exportStatus;
 	bool exportStatusOk = true;
 	bool customNormalsScanned = false;
+	int selectedScanIndex = -1;
+	std::string previewTargetName;
+	std::unordered_set<std::string> previewTargetTextures;
 
 	struct ScanEntry
 	{
@@ -152,6 +155,8 @@ private:
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
-	bool ExportBaseColorMarkers(const StockingDefinition& a_definition, std::string& a_outDirectory, std::size_t& a_outCount) const;
+	bool ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const;
+	void SelectScanEntry(int a_index);
+	void ClearPreviewTarget();
 	void RefreshCustomNormals();
 };
