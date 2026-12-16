@@ -4273,7 +4273,7 @@
     "feature.stocking_material.emission": "Emission",
     "feature.stocking_material.emission_hint": "Preview-only effect: shown while previewing; it is not baked into BaseColor/Normal and not part of the final material.",
     "feature.stocking_material.empty": "No active equipment loaded. Scan equipped garments and add one below.",
-    "feature.stocking_material.export_hint": "The preset buttons select which preset's export is managed. Export Marker + Parameters writes that preset and its bound equipment to Installed\\Exports\\<preset>.json plus BaseColor markers. Delete Export removes the selected preset's export file. Export Textures is separate; baking is not implemented yet.",
+    "feature.stocking_material.export_hint": "Export Marker + Parameters writes the complete active equipment list with each equipment's selected preset into Installed\\StockingBindings.json, plus BaseColor markers. Delete Export removes that whole exported list only; presets and active equipment remain untouched. Export Textures is separate; baking is not implemented yet.",
     "feature.stocking_material.export_marker_params": "Export Marker + Parameters",
     "feature.stocking_material.export_section": "Export",
     "feature.stocking_material.export_textures": "Export Textures",

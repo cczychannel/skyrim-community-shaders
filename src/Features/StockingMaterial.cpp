@@ -1100,74 +1100,59 @@ bool StockingMaterial::LoadExportedBindings()
 	exportedByTexture.clear();
 	exportedBindingsLoaded = false;
 
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Exports";
-	std::error_code ec;
-	if (!std::filesystem::is_directory(folder, ec)) {
+	const std::filesystem::path path = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "StockingBindings.json";
+	std::ifstream stream(path);
+	if (!stream) {
 		return false;
 	}
 
-	int fileCount = 0;
-	for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-		if (!entry.is_regular_file() || entry.path().extension() != ".json") {
-			continue;
-		}
-		std::ifstream stream(entry.path());
-		if (!stream) {
-			continue;
-		}
-		try {
-			json root;
-			stream >> root;
-			for (const auto& p : root.value("presets", json::array())) {
-				StockingDefinition preset;
-				preset.presetId = p.value("id", p.value("preset", std::string{}));
-				preset.name = p.value("name", preset.presetId);
-				LoadPresetParameters(p, preset);
-				if (preset.presetId.empty()) {
-					continue;
-				}
-				const bool duplicate = std::any_of(exportedPresets.begin(), exportedPresets.end(), [&](const StockingDefinition& existing) {
-					return _stricmp(existing.presetId.c_str(), preset.presetId.c_str()) == 0;
-				});
-				if (duplicate) {
-					continue;
-				}
-				if (!preset.knitCustomPath.empty()) {
-					LoadCustomKnit(preset);
-				}
-				preset.dataTexture = CreateDataTexture(preset);
-				preset.dataSnapshot = MakeStockingParams(preset, previewActive);
-				exportedPresets.push_back(std::move(preset));
+	try {
+		json root;
+		stream >> root;
+		for (const auto& p : root.value("presets", json::array())) {
+			StockingDefinition preset;
+			preset.presetId = p.value("id", p.value("preset", std::string{}));
+			preset.name = p.value("name", preset.presetId);
+			LoadPresetParameters(p, preset);
+			if (preset.presetId.empty()) {
+				continue;
 			}
-			for (const auto& e : root.value("equipment", json::array())) {
-				StockingDefinition item;
-				item.name = e.value("name", std::string{});
-				item.presetId = e.value("preset", std::string{});
-				const auto baseColors = e.value("baseColors", std::vector<std::string>{});
-				for (const auto& texture : baseColors) {
-					item.textures.push_back(NormalizeTexturePath(texture));
-				}
-				if (item.textures.empty()) {
-					continue;
-				}
-				exportedEquipment.push_back(std::move(item));
+			if (!preset.knitCustomPath.empty()) {
+				LoadCustomKnit(preset);
 			}
-			++fileCount;
-		} catch (const std::exception& e) {
-			logger::warn("[StockingMaterial] failed to load export '{}': {}", entry.path().filename().string(), e.what());
+			preset.dataTexture = CreateDataTexture(preset);
+			preset.dataSnapshot = MakeStockingParams(preset, previewActive);
+			exportedPresets.push_back(std::move(preset));
 		}
-	}
-	if (fileCount == 0) {
+		for (const auto& e : root.value("equipment", json::array())) {
+			StockingDefinition item;
+			item.name = e.value("name", std::string{});
+			item.presetId = e.value("preset", std::string{});
+			const auto baseColors = e.value("baseColors", std::vector<std::string>{});
+			for (const auto& texture : baseColors) {
+				item.textures.push_back(NormalizeTexturePath(texture));
+			}
+			if (item.textures.empty()) {
+				continue;
+			}
+			exportedEquipment.push_back(std::move(item));
+		}
+		for (std::size_t i = 0; i < exportedEquipment.size(); ++i) {
+			for (const auto& texture : exportedEquipment[i].textures) {
+				exportedByTexture.try_emplace(texture, i);
+			}
+		}
+		exportedBindingsLoaded = !exportedEquipment.empty() && !exportedPresets.empty();
+		logger::info("[StockingMaterial] loaded exported bindings: {} equipment, {} presets", exportedEquipment.size(), exportedPresets.size());
+		return exportedBindingsLoaded;
+	} catch (const std::exception& e) {
+		logger::warn("[StockingMaterial] failed to load exported bindings: {}", e.what());
+		exportedEquipment.clear();
+		exportedPresets.clear();
+		exportedByTexture.clear();
+		exportedBindingsLoaded = false;
 		return false;
 	}
-	for (std::size_t i = 0; i < exportedEquipment.size(); ++i) {
-		for (const auto& texture : exportedEquipment[i].textures) {
-			exportedByTexture.try_emplace(texture, i);
-		}
-	}
-	exportedBindingsLoaded = !exportedPresets.empty();
-	logger::info("[StockingMaterial] loaded {} export file(s): {} equipment, {} presets", fileCount, exportedEquipment.size(), exportedPresets.size());
-	return exportedBindingsLoaded;
 }
 
 bool StockingMaterial::ReloadDefinitions()
@@ -1194,9 +1179,9 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 		return nullptr;
 	}
 	const std::string normalized = NormalizeTexturePath(name);
-	// Live Preview resolves the editable equipment/preset state. Replacement + Runtime
-	// resolves the exported binding list so the final appearance comes from the export.
-	if (!previewActive && exportedBindingsLoaded) {
+	// Preview resolves the editable live state. Replacement + Runtime must resolve the
+	// exported equipment+preset list only; without an export there is no runtime binding.
+	if (!previewActive) {
 		const auto it = exportedByTexture.find(normalized);
 		return it != exportedByTexture.end() ? &exportedEquipment[it->second] : nullptr;
 	}
@@ -1236,7 +1221,7 @@ const StockingDefinition* StockingMaterial::FindExportedPreset(const std::string
 const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
 {
 	if (const auto* def = FindDefinition(a_material)) {
-		if (!previewActive && exportedBindingsLoaded) {
+		if (!previewActive) {
 			return FindExportedPreset(def->presetId);
 		}
 		return FindPreset(def->presetId);
@@ -1599,32 +1584,51 @@ std::string StockingMaterial::GetScanEntryDisplayPath(const ScanEntry& a_entry) 
 	return a_entry.textures.empty() ? std::string{} : NormalizeTexturePath(a_entry.textures.front());
 }
 
-bool StockingMaterial::ExportBindings(const std::string& a_presetId, std::string& a_outPath, std::size_t& a_outMarkerCount) const
+bool StockingMaterial::ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const
 {
 	a_outPath.clear();
 	a_outMarkerCount = 0;
-	const auto* preset = FindPreset(a_presetId);
-	if (!preset) {
-		return false;
-	}
 
 	std::vector<const StockingDefinition*> active;
 	for (const auto& equipment : definitions) {
-		if (!equipment.provisional && _stricmp(equipment.presetId.c_str(), a_presetId.c_str()) == 0) {
+		if (!equipment.provisional) {
 			active.push_back(&equipment);
+		}
+	}
+	if (active.empty()) {
+		return false;
+	}
+
+	std::vector<std::string> referencedPresetIds;
+	for (const auto* equipment : active) {
+		if (const auto* preset = FindPreset(equipment->presetId)) {
+			if (std::none_of(referencedPresetIds.begin(), referencedPresetIds.end(), [&](const std::string& id) {
+				return _stricmp(id.c_str(), preset->presetId.c_str()) == 0;
+			})) {
+				referencedPresetIds.push_back(preset->presetId);
+			}
+		} else {
+			logger::warn("[StockingMaterial] export: equipment '{}' has invalid preset '{}'", equipment->name, equipment->presetId);
+			return false;
 		}
 	}
 
 	json root;
 	root["formatVersion"] = 1;
-	root["texturesExported"] = false;
 	root["presets"] = json::array();
 	root["equipment"] = json::array();
+	root["texturesExported"] = false;
 
-	json presetJson = ParamsToJson(*preset);
-	presetJson["id"] = preset->presetId;
-	presetJson["name"] = preset->name;
-	root["presets"].push_back(std::move(presetJson));
+	for (const auto& id : referencedPresetIds) {
+		const auto* preset = FindPreset(id);
+		if (!preset) {
+			return false;
+		}
+		json item = ParamsToJson(*preset);
+		item["id"] = preset->presetId;
+		item["name"] = preset->name;
+		root["presets"].push_back(std::move(item));
+	}
 
 	std::size_t markerCount = 0;
 	for (const auto* equipment : active) {
@@ -1653,11 +1657,14 @@ bool StockingMaterial::ExportBindings(const std::string& a_presetId, std::string
 			markerCount += count;
 		}
 	}
+	if (root["equipment"].empty()) {
+		return false;
+	}
 
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Exports";
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed";
 	std::error_code ec;
 	std::filesystem::create_directories(folder, ec);
-	const std::filesystem::path file = folder / (SanitizeFileComponent(a_presetId, "preset") + ".json");
+	const std::filesystem::path file = folder / "StockingBindings.json";
 	std::ofstream out(file, std::ios::binary | std::ios::trunc);
 	if (!out) {
 		return false;
@@ -1668,7 +1675,7 @@ bool StockingMaterial::ExportBindings(const std::string& a_presetId, std::string
 	}
 	a_outPath = file.generic_string();
 	a_outMarkerCount = markerCount;
-	logger::info("[StockingMaterial] exported preset '{}' ({} equipment, {} markers) to '{}'", preset->name, active.size(), markerCount, a_outPath);
+	logger::info("[StockingMaterial] exported bindings '{}' ({} equipment, {} presets, {} markers)", a_outPath, root["equipment"].size(), root["presets"].size(), markerCount);
 	return true;
 }
 
@@ -2168,20 +2175,19 @@ void StockingMaterial::DrawSettings()
 	StockingDefinition& def = presets[settings.selectedPreset];
 
 	auto runExport = [&](bool a_exportTextures) {
-		const std::string presetId = presets.empty() ? std::string{} : presets[std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1)].presetId;
 		std::string outPath;
 		std::size_t markerCount = 0;
-		const bool ok = ExportBindings(presetId, outPath, markerCount);
+		const bool ok = ExportBindings(outPath, markerCount);
 		if (ok) {
 			LoadExportedBindings();
 			exportStatus = a_exportTextures
-			    ? std::format("Exported preset bindings {} ({} marker(s)); texture baking is not implemented yet", std::filesystem::path(outPath).filename().string(), markerCount)
-			    : std::format("Exported selected preset bindings to {} ({} marker(s))", outPath, markerCount);
+			    ? std::format("Exported active equipment + preset bindings {} ({} marker(s)); texture baking is not implemented yet", std::filesystem::path(outPath).filename().string(), markerCount)
+			    : std::format("Exported active equipment + preset bindings to {} ({} marker(s))", outPath, markerCount);
 			exportStatusOk = true;
 			exportStatusPending = a_exportTextures;
 			logger::info("[StockingMaterial] {}: {} marker(s), bindings '{}'", a_exportTextures ? "export textures (bake pending)" : "export marker + parameters", markerCount, outPath);
 		} else {
-			exportStatus = "Export FAILED (invalid preset)";
+			exportStatus = "Export FAILED (no active equipment or invalid preset binding)";
 			exportStatusOk = false;
 			exportStatusPending = false;
 		}
@@ -2244,25 +2250,6 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ export
 	{
 		Util::SectionCard card("##StockingExport", ICON_TI_FILE_EXPORT, T("feature.stocking_material.export_section", "Export"));
-		ImGui::PushID("StockingExportPresetRow");
-		for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
-			ImGui::PushID(i);
-			const bool selected = settings.selectedPreset == i;
-			if (selected) {
-				ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-			}
-			if (Util::Button(presets[i].name.c_str())) {
-				settings.selectedPreset = i;
-			}
-			if (selected) {
-				ImGui::PopStyleColor();
-			}
-			ImGui::PopID();
-			if (i + 1 < static_cast<int>(presets.size()) && (i + 1) % 4 != 0) {
-				ImGui::SameLine();
-			}
-		}
-		ImGui::PopID();
 		if (Util::Button(T("feature.stocking_material.export_marker_params", "Export Marker + Parameters"))) {
 			runExport(false);
 		}
@@ -2272,23 +2259,21 @@ void StockingMaterial::DrawSettings()
 		}
 		ImGui::SameLine();
 		if (Util::Button(T("feature.stocking_material.delete_export", "Delete Export"))) {
-			if (!presets.empty()) {
-				const auto& preset = presets[std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1)];
-				const std::filesystem::path file = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Exports" / (SanitizeFileComponent(preset.presetId, "preset") + ".json");
-				std::error_code ec;
-				if (std::filesystem::remove(file, ec)) {
-					exportStatus = std::format("Deleted export for '{}'", preset.name);
-					exportStatusOk = true;
-					exportStatusPending = false;
-					LoadExportedBindings();
-				} else {
-					exportStatus = std::format("No export file for '{}'", preset.name);
-					exportStatusOk = false;
-					exportStatusPending = false;
-				}
+			const std::filesystem::path file = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "StockingBindings.json";
+			std::error_code ec;
+			if (std::filesystem::remove(file, ec)) {
+				exportStatus = "Deleted the exported equipment + preset list";
+				exportStatusOk = true;
+				exportStatusPending = false;
+				LoadExportedBindings();
+				InvalidatePlayerRenderPasses();
+			} else {
+				exportStatus = "No exported equipment + preset list found";
+				exportStatusOk = false;
+				exportStatusPending = false;
 			}
 		}
-		Util::SettingHint(T("feature.stocking_material.export_hint", "The preset buttons select which preset's export is managed. Export Marker + Parameters writes that preset and its bound equipment to Installed\\Exports\\<preset>.json plus BaseColor markers. Delete Export removes the selected preset's export file. Export Textures is separate; baking is not implemented yet."), false);
+		Util::SettingHint(T("feature.stocking_material.export_hint", "Export Marker + Parameters writes the complete active equipment list with each equipment's selected preset into Installed\\StockingBindings.json, plus BaseColor markers. Delete Export removes that whole exported list only; presets and active equipment remain untouched. Export Textures is separate; baking is not implemented yet."), false);
 		drawExportStatus();
 	}
 

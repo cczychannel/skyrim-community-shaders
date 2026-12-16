@@ -106,7 +106,7 @@ public:
 	/** @brief Finds a preset by its stable id. */
 	const StockingDefinition* FindPreset(const std::string& a_id) const;
 	const StockingDefinition* FindExportedPreset(const std::string& a_id) const;
-	bool ExportBindings(const std::string& a_presetId, std::string& a_outPath, std::size_t& a_outMarkerCount) const;
+	bool ExportBindings(std::string& a_outPath, std::size_t& a_outMarkerCount) const;
 	bool LoadExportedBindings();
 	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
 	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
