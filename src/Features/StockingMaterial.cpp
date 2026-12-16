@@ -1311,7 +1311,15 @@ const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLi
 		if (!previewActive) {
 			return FindExportedPreset(def->presetId);
 		}
-		return FindPreset(def->presetId);
+		// Preview parameter editing is live only for the currently selected temporary
+		// preview target. Applied-document equipment keeps its saved parameter snapshot.
+		const bool isLivePreviewTarget = std::any_of(definitions.begin(), definitions.end(), [&](const StockingDefinition& live) {
+			return &live == def;
+		});
+		if (isLivePreviewTarget) {
+			return FindPreset(def->presetId);
+		}
+		return FindExportedPreset(def->presetId);
 	}
 	return nullptr;
 }
@@ -2317,7 +2325,7 @@ void StockingMaterial::DrawSettings()
 	{
 		Util::SectionCard card("##StockingPreview", ICON_TI_EYE, T("feature.stocking_material.preview", "Preview"));
 		ImGui::TextDisabled("%s", previewActive
-		    ? T("feature.stocking_material.mode_preview", "Mode: Preview (live, persistent) — bake + Runtime Shader")
+		    ? T("feature.stocking_material.mode_preview", "Mode: Preview - applied document saved look; selected target uses live parameters")
 		    : T("feature.stocking_material.mode_runtime", "Mode: Replacement + Runtime — bake/texture preview off"));
 		if (!exportedBindingsLoaded) {
 			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "%s", T("feature.stocking_material.export_not_applied_warning", "No export document applied - Stocking is inactive except temporary scan previews. Use Export > Apply."));
@@ -2351,8 +2359,10 @@ void StockingMaterial::DrawSettings()
 				InvalidatePlayerRenderPasses();
 			}
 		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Use the Export section for markers, parameters, and (when implemented) baked textures."), false);
-		Util::SettingHint(T("feature.stocking_material.preview_document_hint", "Preview uses the equipment and preset assignment from the applied export document, with live preset parameter values. A selected scan candidate can also preview temporarily without a document. Apply a document in Export; clearing the scan target removes its temporary preview."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview shows the applied export document's saved look. Only a selected Scan target previews with the live preset parameters; clearing that selection stops all live parameter edits. Stop Preview switches to Replacement + Runtime using the same document snapshot."), false);
+
+		Util::SettingHint(T("feature.stocking_material.preview_document_hint", "Applied-document equipment uses the saved showcase from the document. Select a Scan candidate to temporarily preview it with the current live preset; deselect it to return to the saved look (or no effect if no document is applied)."), false);
+
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
