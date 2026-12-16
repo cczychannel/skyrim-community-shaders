@@ -32,8 +32,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	StockingMaterial::Settings,
 	selectedDefinition,
 	selectedPreset,
-	previewMode,
-	appliedExportDocument)
+	enabled)
 
 namespace
 {
@@ -70,12 +69,6 @@ namespace
 			a_value.resize(64);
 		}
 		return a_value;
-	}
-
-	std::string MakeMarkerFileName(const std::string& a_normalizedPath)
-	{
-		const std::string stem = SanitizeFileComponent(std::filesystem::path(a_normalizedPath).stem().string(), "basecolor");
-		return std::format("{}_{:016X}.txt", stem, Fnv1a64(a_normalizedPath));
 	}
 
 	std::string TargetRootFromName(std::string a_name)
@@ -125,6 +118,21 @@ namespace
 		}
 		const std::string effectiveRoot = a_definition.targetRoot.empty() ? TargetRootFromName(a_definition.name) : a_definition.targetRoot;
 		return !effectiveRoot.empty() && _stricmp(effectiveRoot.c_str(), a_root.c_str()) == 0;
+	}
+
+	struct GeometryLookupCache
+	{
+		std::uint32_t frame = UINT32_MAX;
+		std::uint64_t epoch = 0;
+		std::unordered_map<const RE::BSGeometry*, std::pair<const StockingDefinition*, const StockingDefinition*>> entries;
+	};
+
+	GeometryLookupCache& GetGeometryLookupCache()
+	{
+		// Per-thread so render hooks never contend with one another. The frame and
+		// epoch pair makes explicit invalidation visible to every hook thread.
+		static thread_local GeometryLookupCache cache;
+		return cache;
 	}
 
 	void CopyDefinitionParameters(const StockingDefinition& a_source, StockingDefinition& a_target)
@@ -458,7 +466,7 @@ namespace
 			}
 
 			auto& feature = globals::features::stockingMaterial;
-			if (!feature.loaded) {
+			if (!feature.loaded || !feature.settings.enabled) {
 				return renderPasses;
 			}
 
@@ -508,7 +516,7 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	std::array<float, 32> MakeStockingParams(const StockingDefinition& a_definition, bool a_previewActive)
+	std::array<float, 32> MakeStockingParams(const StockingDefinition& a_definition, bool a_bakePreviewEnabled)
 	{
 		return {
 			a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight,
@@ -517,7 +525,7 @@ namespace
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
 			a_definition.aoStrength, a_definition.tintColorValue, 0.0f, a_definition.transparency,
 			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
-			a_definition.highlightHue, a_previewActive ? 1.0f : 0.0f, 0.0f, 0.0f,
+			a_definition.highlightHue, a_bakePreviewEnabled ? 1.0f : 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
 		};
 	}
@@ -555,43 +563,9 @@ namespace
 		}
 	}
 
-	json ParamsToJson(const StockingDefinition& def)
+	void InvalidateRenderPassesForTree(RE::NiAVObject* a_root)
 	{
-		json j;
-		j["glossiness"] = def.glossiness;
-		j["specularMult"] = def.specularMult;
-		j["anisotropy"] = def.anisotropy;
-		j["fineWeight"] = def.fineWeight;
-		j["normalStrength"] = def.normalStrength;
-		j["fiberRotation"] = def.fiberRotation;
-		j["knitStrength"] = def.knitStrength;
-		j["knitShading"] = def.knitShading;
-		j["knitScale"] = def.knitScale;
-		j["knitRotation"] = def.knitRotation;
-		j["knitCustomPath"] = def.knitCustomPath;
-		j["knitTargetStd"] = def.knitTargetStd;
-		j["knitFlipY"] = def.knitFlipY;
-		j["aoStrength"] = std::clamp(def.aoStrength, 0.0f, 1.0f);
-		j["hsb01"] = true;
-		j["tintHue"] = def.tintHue;
-		j["highlightHue"] = std::clamp(def.highlightHue, 0.0f, 1.0f);
-		j["tintSaturation"] = std::clamp(def.tintSaturation, 0.0f, 1.0f);
-		j["tintOverride"] = def.tintOverride;
-		j["alphaDrivenTint"] = std::clamp(def.alphaDrivenTint, 0.0f, 1.0f);
-		j["tintColorValue"] = std::clamp(def.tintColorValue, 0.0f, 1.0f);
-		j["tintMode"] = def.tintMode;
-		j["tintKeepShading"] = def.tintKeepShading;
-		j["tintSpecularTint"] = def.tintSpecularTint;
-		j["tintThickness"] = def.tintThickness;
-		j["transparency"] = std::clamp(def.transparency, 0.0f, 1.0f);
-		j["overallOpacity"] = std::clamp(def.overallOpacity, 0.0f, 1.0f);
-		return j;
-	}
-
-	void InvalidatePlayerRenderPassesImpl()
-	{
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		auto* root = player ? player->Get3D() : nullptr;
+		auto* root = a_root;
 		if (!root) {
 			return;
 		}
@@ -615,12 +589,45 @@ namespace
 		}
 	}
 
+	void InvalidatePlayerRenderPassesImpl()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		InvalidateRenderPassesForTree(player ? player->Get3D() : nullptr);
+	}
+
+	/** @brief Clear cached pass lists for the player and every loaded actor. */
+	void InvalidateAllRenderPassesImpl()
+	{
+		InvalidatePlayerRenderPassesImpl();
+		auto* processLists = RE::ProcessLists::GetSingleton();
+		if (!processLists) {
+			return;
+		}
+		auto clear = [](auto&& a_actor) {
+			if (a_actor) {
+				InvalidateRenderPassesForTree(a_actor->Get3D());
+			}
+		};
+		for (auto& handle : processLists->highActorHandles) {
+			clear(handle.get());
+		}
+		for (auto& handle : processLists->lowActorHandles) {
+			clear(handle.get());
+		}
+		for (auto& handle : processLists->middleHighActorHandles) {
+			clear(handle.get());
+		}
+		for (auto& handle : processLists->middleLowActorHandles) {
+			clear(handle.get());
+		}
+	}
+
 	struct BSStockingShader_SetupGeometry
 	{
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (feature.loaded && a_pass && a_pass->shaderProperty) {
+			if (feature.loaded && feature.settings.enabled && a_pass && a_pass->shaderProperty) {
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
@@ -649,7 +656,7 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSLightingShaderMaterialBase const* a_material)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (a_material && (IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material) || StockingMaterial::IsStockingRenderPassActive())) {
+			if (feature.settings.enabled && a_material && (StockingMaterial::IsStockingRenderPassActive() || IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material))) {
 				SetupStockingMaterialConstants(a_shader, a_material);
 				return;
 			}
@@ -672,7 +679,7 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 	if (property->material) {
 		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		auto& feature = globals::features::stockingMaterial;
-		if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
+		if (feature.settings.enabled && (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry))) {
 			g_stockingRenderPass = true;
 		}
 	}
@@ -902,7 +909,9 @@ void StockingMaterial::PostPostLoad()
 void StockingMaterial::LoadSettings(json& o_json)
 {
 	settings = o_json;
-	previewActive = settings.previewMode;
+	if (!o_json.contains("enabled") && o_json.contains("previewMode")) {
+		settings.enabled = o_json.value("previewMode", true);
+	}
 	if (!presets.empty()) {
 		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	}
@@ -910,12 +919,11 @@ void StockingMaterial::LoadSettings(json& o_json)
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 		RebuildDataTextures();
 	}
-	RefreshExportDocuments();
+	InvalidateGeometryLookupCache();
 }
 
 void StockingMaterial::SaveSettings(json& o_json)
 {
-	settings.previewMode = previewActive;
 	if (!presets.empty()) {
 		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	}
@@ -928,7 +936,7 @@ void StockingMaterial::SaveSettings(json& o_json)
 void StockingMaterial::RestoreDefaultSettings()
 {
 	settings = {};
-	previewActive = true;
+	InvalidateGeometryLookupCache();
 }
 
 void StockingMaterial::LoadDefinitions()
@@ -1039,7 +1047,7 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 		return nullptr;
 	}
 
-	const auto values = MakeStockingParams(a_definition, previewActive);
+	const auto values = MakeStockingParams(a_definition, settings.enabled);
 
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = 8;
@@ -1075,7 +1083,7 @@ void StockingMaterial::RebuildDataTextures()
 {
 	for (auto& preset : presets) {
 		preset.dataTexture = CreateDataTexture(preset);
-		preset.dataSnapshot = MakeStockingParams(preset, previewActive);
+		preset.dataSnapshot = MakeStockingParams(preset, settings.enabled);
 	}
 }
 
@@ -1139,140 +1147,6 @@ void StockingMaterial::LoadPresets()
 	}
 }
 
-void StockingMaterial::ClearExportedRuntimeState()
-{
-	exportedEquipment.clear();
-	exportedPresets.clear();
-	exportedByTexture.clear();
-	exportedBindingsLoaded = false;
-}
-
-std::string StockingMaterial::NextExportDocumentId() const
-{
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents";
-	std::error_code ec;
-	for (int n = 1;; ++n) {
-		const std::string id = std::format("document_{}", n);
-		const bool inList = std::any_of(exportDocuments.begin(), exportDocuments.end(), [&](const ExportDocumentInfo& d) {
-			return _stricmp(d.id.c_str(), id.c_str()) == 0;
-		});
-		if (!inList && !std::filesystem::exists(folder / (id + ".json"), ec)) {
-			return id;
-		}
-	}
-}
-
-bool StockingMaterial::LoadExportDocument(const std::string& a_documentId)
-{
-	ClearExportedRuntimeState();
-	if (a_documentId.empty()) {
-		return false;
-	}
-
-	const std::filesystem::path path = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents" / (a_documentId + ".json");
-	std::ifstream stream(path);
-	if (!stream) {
-		return false;
-	}
-
-	try {
-		json root;
-		stream >> root;
-		for (const auto& p : root.value("presets", json::array())) {
-			StockingDefinition preset;
-			preset.presetId = p.value("id", p.value("preset", std::string{}));
-			preset.name = p.value("name", preset.presetId);
-			LoadPresetParameters(p, preset);
-			if (preset.presetId.empty()) {
-				continue;
-			}
-			if (!preset.knitCustomPath.empty()) {
-				LoadCustomKnit(preset);
-			}
-			preset.dataTexture = CreateDataTexture(preset);
-			preset.dataSnapshot = MakeStockingParams(preset, previewActive);
-			exportedPresets.push_back(std::move(preset));
-		}
-		for (const auto& e : root.value("equipment", json::array())) {
-			StockingDefinition item;
-			item.name = e.value("name", std::string{});
-			item.targetRoot = e.value("targetRoot", TargetRootFromName(item.name));
-			item.presetId = e.value("preset", std::string{});
-			const auto baseColors = e.value("baseColors", std::vector<std::string>{});
-			for (const auto& texture : baseColors) {
-				item.textures.push_back(NormalizeTexturePath(texture));
-			}
-			if (item.textures.empty()) {
-				continue;
-			}
-			exportedEquipment.push_back(std::move(item));
-		}
-		for (std::size_t i = 0; i < exportedEquipment.size(); ++i) {
-			for (const auto& texture : exportedEquipment[i].textures) {
-				exportedByTexture.try_emplace(texture, i);
-			}
-		}
-		exportedBindingsLoaded = !exportedEquipment.empty() && !exportedPresets.empty();
-		logger::info("[StockingMaterial] loaded export document '{}': {} equipment, {} presets", a_documentId, exportedEquipment.size(), exportedPresets.size());
-		return exportedBindingsLoaded;
-	} catch (const std::exception& e) {
-		logger::warn("[StockingMaterial] failed to load export document '{}': {}", a_documentId, e.what());
-		ClearExportedRuntimeState();
-		return false;
-	}
-}
-
-void StockingMaterial::RefreshExportDocuments(bool a_reloadApplied)
-{
-	exportDocuments.clear();
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents";
-	std::error_code ec;
-	if (std::filesystem::is_directory(folder, ec)) {
-		for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-			if (!entry.is_regular_file() || entry.path().extension() != ".json") {
-				continue;
-			}
-			const std::string id = entry.path().stem().string();
-			std::string name = id;
-			const std::string prefix = "document_";
-			if (id.rfind(prefix, 0) == 0) {
-				name = "Document " + id.substr(prefix.size());
-			}
-			exportDocuments.push_back({ id, name });
-		}
-	}
-	std::sort(exportDocuments.begin(), exportDocuments.end(), [](const ExportDocumentInfo& a, const ExportDocumentInfo& b) {
-		return _stricmp(a.id.c_str(), b.id.c_str()) < 0;
-	});
-
-	int appliedIndex = -1;
-	if (!settings.appliedExportDocument.empty()) {
-		for (int i = 0; i < static_cast<int>(exportDocuments.size()); ++i) {
-			if (_stricmp(exportDocuments[i].id.c_str(), settings.appliedExportDocument.c_str()) == 0) {
-				appliedIndex = i;
-				break;
-			}
-		}
-		if (appliedIndex < 0) {
-			settings.appliedExportDocument.clear();
-			ClearExportedRuntimeState();
-		}
-	} else {
-		ClearExportedRuntimeState();
-	}
-
-	if (selectedExportDocument < 0 || selectedExportDocument >= static_cast<int>(exportDocuments.size())) {
-		selectedExportDocument = appliedIndex >= 0 ? appliedIndex : (exportDocuments.empty() ? -1 : 0);
-	}
-
-	if (appliedIndex >= 0 && a_reloadApplied) {
-		if (!LoadExportDocument(settings.appliedExportDocument)) {
-			settings.appliedExportDocument.clear();
-			ClearExportedRuntimeState();
-		}
-	}
-}
-
 bool StockingMaterial::ReloadDefinitions()
 {
 	LoadDefinitions();
@@ -1283,12 +1157,16 @@ bool StockingMaterial::ReloadDefinitions()
 		}
 	}
 	RebuildDataTextures();
-	RefreshExportDocuments();
+	InvalidateGeometryLookupCache();
+	InvalidateAllRenderPassesImpl();
 	return loadedDefinitions;
 }
 
 const StockingDefinition* StockingMaterial::FindActiveDefinitionByMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
 {
+	if (!settings.enabled) {
+		return nullptr;
+	}
 	if (!a_material || !a_material->diffuseTexture) {
 		return nullptr;
 	}
@@ -1318,6 +1196,9 @@ const StockingDefinition* StockingMaterial::FindActiveDefinitionByMaterial(const
 
 const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const
 {
+	if (!settings.enabled) {
+		return nullptr;
+	}
 	if (!a_material || !a_material->diffuseTexture) {
 		return nullptr;
 	}
@@ -1326,13 +1207,10 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 		return nullptr;
 	}
 	const std::string normalized = NormalizeTexturePath(name);
-	// Preview allows the currently selected scan target to override active equipment
-	// for its textures. All rendering modes otherwise resolve against Active Equipment.
-	if (previewActive) {
-		const auto live = byTexture.find(normalized);
-		if (live != byTexture.end() && definitions[live->second].provisional) {
-			return &definitions[live->second];
-		}
+	// The currently selected scan target has priority over active equipment.
+	const auto live = byTexture.find(normalized);
+	if (live != byTexture.end() && definitions[live->second].provisional) {
+		return &definitions[live->second];
 	}
 	return FindActiveDefinitionByMaterial(a_material);
 }
@@ -1353,19 +1231,6 @@ const StockingDefinition* StockingMaterial::FindPreset(const std::string& a_id) 
 	return nullptr;
 }
 
-const StockingDefinition* StockingMaterial::FindExportedPreset(const std::string& a_id) const
-{
-	if (exportedPresets.empty()) {
-		return nullptr;
-	}
-	for (const auto& preset : exportedPresets) {
-		if (_stricmp(preset.presetId.c_str(), a_id.c_str()) == 0) {
-			return &preset;
-		}
-	}
-	return nullptr;
-}
-
 const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
 {
 	if (const auto* def = FindDefinition(a_material)) {
@@ -1374,31 +1239,51 @@ const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLi
 	return nullptr;
 }
 
-const StockingDefinition* StockingMaterial::FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial::ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
+	if (!settings.enabled) {
+		return { nullptr, nullptr };
+	}
+
+	auto& cache = GetGeometryLookupCache();
+	if (a_geometry) {
+		const std::uint32_t frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
+		const std::uint64_t epoch = geometryLookupEpoch.load(std::memory_order_relaxed);
+		if (cache.frame != frame || cache.epoch != epoch) {
+			cache.entries.clear();
+			cache.frame = frame;
+			cache.epoch = epoch;
+		}
+		if (const auto it = cache.entries.find(a_geometry); it != cache.entries.end()) {
+			return it->second;
+		}
+	}
+
 	// The diffuse-texture lookup is the cheap admission test: it rejects almost all
 	// scene geometry without walking parent chains. It is not the final identity when
 	// the geometry has a player-3D garment subtree.
 	const auto* fallback = FindDefinition(a_material);
 	if (!fallback) {
-		return nullptr;
+		return { nullptr, nullptr };
 	}
 
 	// The geometry's owning player-3D subtree is the stable equipment identity. This
-	// is a read-only parent walk: no pointers are stored on the model/material, and
-	// no stale pointer table is kept across equipment changes or reloads.
+	// is a read-only parent walk.
 	const std::string garmentRoot = PlayerGarmentRoot(a_geometry);
+	const StockingDefinition* resolved = nullptr;
 	if (!garmentRoot.empty()) {
-		if (previewActive) {
-			for (const auto& definition : definitions) {
-				if (definition.provisional && TargetRootMatches(definition, garmentRoot)) {
-					return &definition;
-				}
+		for (const auto& definition : definitions) {
+			if (definition.provisional && TargetRootMatches(definition, garmentRoot)) {
+				resolved = &definition;
+				break;
 			}
 		}
-		for (const auto& equipment : definitions) {
-			if (!equipment.provisional && TargetRootMatches(equipment, garmentRoot)) {
-				return &equipment;
+		if (!resolved) {
+			for (const auto& equipment : definitions) {
+				if (!equipment.provisional && TargetRootMatches(equipment, garmentRoot)) {
+					resolved = &equipment;
+					break;
+				}
 			}
 		}
 	}
@@ -1406,20 +1291,33 @@ const StockingDefinition* StockingMaterial::FindDefinitionForGeometry(const RE::
 	// Compatibility fallback for non-player characters, legacy targets, or geometry
 	// that has not been assigned a target root yet. Never let a scan-preview target
 	// leak onto geometry outside its own target root.
-	return FindActiveDefinitionByMaterial(a_material);
+	if (!resolved) {
+		resolved = FindActiveDefinitionByMaterial(a_material);
+	}
+	if (!resolved) {
+		return { nullptr, nullptr };
+	}
+
+	const auto result = std::make_pair(resolved, FindPreset(resolved->presetId));
+	if (a_geometry) {
+		cache.entries.emplace(a_geometry, result);
+	}
+	return result;
+}
+
+const StockingDefinition* StockingMaterial::FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	return ResolveGeometryBinding(a_geometry, a_material).first;
 }
 
 const StockingDefinition* StockingMaterial::FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
-	if (const auto* def = FindDefinitionForGeometry(a_geometry, a_material)) {
-		return FindPreset(def->presetId);
-	}
-	return nullptr;
+	return ResolveGeometryBinding(a_geometry, a_material).second;
 }
 
 bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry) const
 {
-	if (!shaderHijackTest.load(std::memory_order_relaxed) || !a_material) {
+	if (!settings.enabled || !shaderHijackTest.load(std::memory_order_relaxed) || !a_material) {
 		return false;
 	}
 	if (a_material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
@@ -1439,6 +1337,9 @@ bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterial
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
 {
+	if (!settings.enabled) {
+		return false;
+	}
 	if (!a_property || !a_property->material) {
 		return false;
 	}
@@ -1572,7 +1473,7 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	}
 	loadedDefinitions = true;
 	definitions[index].dataTexture = CreateDataTexture(definitions[index]);
-	definitions[index].dataSnapshot = MakeStockingParams(definitions[index], previewActive);
+	definitions[index].dataSnapshot = MakeStockingParams(definitions[index], settings.enabled);
 	if (!definitions[index].knitCustomPath.empty()) {
 		LoadCustomKnit(definitions[index]);
 	}
@@ -1582,7 +1483,13 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 
 void StockingMaterial::InvalidatePlayerRenderPasses()
 {
+	InvalidateGeometryLookupCache();
 	InvalidatePlayerRenderPassesImpl();
+}
+
+void StockingMaterial::InvalidateGeometryLookupCache()
+{
+	geometryLookupEpoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 void StockingMaterial::RebuildTextureIndex()
@@ -1736,8 +1643,6 @@ void StockingMaterial::SelectScanEntry(int a_index)
 		return;
 	}
 
-	previewActive = true;
-	settings.previewMode = true;
 	RemoveProvisionalTarget();
 	if (presets.empty()) {
 		targetStatus = T("feature.stocking_material.target_preset_failed", "No preset is loaded; add a preset first.");
@@ -1772,250 +1677,6 @@ std::string StockingMaterial::GetScanEntryDisplayPath(const ScanEntry& a_entry) 
 		}
 	}
 	return a_entry.textures.empty() ? std::string{} : NormalizeTexturePath(a_entry.textures.front());
-}
-
-bool StockingMaterial::SaveExportDocument(const std::string& a_documentId, bool a_exportTextures, std::string& a_outPath, std::size_t& a_outMarkerCount) const
-{
-	a_outPath.clear();
-	a_outMarkerCount = 0;
-	if (a_documentId.empty()) {
-		return false;
-	}
-
-	std::vector<const StockingDefinition*> active;
-	for (const auto& equipment : definitions) {
-		if (!equipment.provisional) {
-			active.push_back(&equipment);
-		}
-	}
-	if (active.empty()) {
-		return false;
-	}
-
-	std::vector<std::string> referencedPresetIds;
-	for (const auto* equipment : active) {
-		if (const auto* preset = FindPreset(equipment->presetId)) {
-			if (std::none_of(referencedPresetIds.begin(), referencedPresetIds.end(), [&](const std::string& id) {
-				return _stricmp(id.c_str(), preset->presetId.c_str()) == 0;
-			})) {
-				referencedPresetIds.push_back(preset->presetId);
-			}
-		} else {
-			logger::warn("[StockingMaterial] export: equipment '{}' has invalid preset '{}'", equipment->name, equipment->presetId);
-			return false;
-		}
-	}
-
-	json root;
-	root["formatVersion"] = 1;
-	root["documentId"] = a_documentId;
-	std::string documentName = a_documentId;
-	const std::string prefix = "document_";
-	if (a_documentId.rfind(prefix, 0) == 0) {
-		documentName = "Document " + a_documentId.substr(prefix.size());
-	}
-	root["documentName"] = documentName;
-	root["presets"] = json::array();
-	root["equipment"] = json::array();
-	root["texturesExported"] = false;
-
-	for (const auto& id : referencedPresetIds) {
-		const auto* preset = FindPreset(id);
-		if (!preset) {
-			return false;
-		}
-		json item = ParamsToJson(*preset);
-		item["id"] = preset->presetId;
-		item["name"] = preset->name;
-		root["presets"].push_back(std::move(item));
-	}
-
-	std::size_t markerCount = 0;
-	for (const auto* equipment : active) {
-		std::vector<std::string> baseColors;
-		std::unordered_set<std::string> seen;
-		for (const auto& texture : equipment->textures) {
-			const std::string normalized = NormalizeTexturePath(texture);
-			if (!normalized.empty() && seen.insert(normalized).second) {
-				baseColors.push_back(normalized);
-			}
-		}
-		if (baseColors.empty()) {
-			continue;
-		}
-		std::sort(baseColors.begin(), baseColors.end());
-		json item;
-		item["id"] = std::filesystem::path(equipment->sourceFile).stem().string();
-		item["name"] = equipment->name;
-		if (!equipment->targetRoot.empty()) {
-			item["targetRoot"] = equipment->targetRoot;
-		}
-		item["baseColors"] = baseColors;
-		item["preset"] = equipment->presetId;
-		root["equipment"].push_back(std::move(item));
-
-		std::string markerDir;
-		std::size_t count = 0;
-		if (ExportBaseColorMarkers(equipment->name, baseColors, markerDir, count)) {
-			markerCount += count;
-		}
-	}
-	if (root["equipment"].empty()) {
-		return false;
-	}
-
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents";
-	std::error_code ec;
-	std::filesystem::create_directories(folder, ec);
-	const std::filesystem::path file = folder / (a_documentId + ".json");
-	std::ofstream out(file, std::ios::binary | std::ios::trunc);
-	if (!out) {
-		return false;
-	}
-	out << root.dump(2) << "\n";
-	if (!out) {
-		return false;
-	}
-	a_outPath = file.generic_string();
-	a_outMarkerCount = markerCount;
-	logger::info("[StockingMaterial] saved export document '{}' ({} equipment, {} presets, {} markers, texturesExported={})", a_documentId, root["equipment"].size(), root["presets"].size(), markerCount, a_exportTextures ? "pending" : "false");
-	return true;
-}
-
-bool StockingMaterial::ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const
-{
-	a_outDirectory.clear();
-	a_outCount = 0;
-
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed";
-	std::error_code ec;
-	std::filesystem::create_directories(folder, ec);
-	if (ec) {
-		logger::error("[StockingMaterial] marker directory creation failed: {}", ec.message());
-		return false;
-	}
-
-	std::unordered_set<std::string> seen;
-	for (const auto& texture : a_textures) {
-		const std::string normalized = NormalizeTexturePath(texture);
-		if (normalized.empty() || !seen.insert(normalized).second) {
-			continue;
-		}
-
-		const std::filesystem::path markerPath = folder / MakeMarkerFileName(normalized);
-		std::ofstream out(markerPath, std::ios::binary | std::ios::trunc);
-		if (!out) {
-			logger::error("[StockingMaterial] marker write failed: {}", markerPath.string());
-			return false;
-		}
-		out << normalized << "\n";
-		if (!out) {
-			logger::error("[StockingMaterial] marker write failed: {}", markerPath.string());
-			return false;
-		}
-		++a_outCount;
-	}
-
-	a_outDirectory = folder.generic_string();
-	logger::info("[StockingMaterial] exported {} BaseColor marker(s) for '{}' to '{}'", a_outCount, a_label, a_outDirectory);
-	return a_outCount > 0;
-}
-
-bool StockingMaterial::ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, bool a_texturesExported, std::string& a_outPath) const
-{
-	a_outPath.clear();
-
-	std::vector<std::string> baseColors;
-	std::unordered_set<std::string> seen;
-	for (const auto& texture : a_textures) {
-		const std::string normalized = NormalizeTexturePath(texture);
-		if (!normalized.empty() && seen.insert(normalized).second) {
-			baseColors.push_back(normalized);
-		}
-	}
-	if (baseColors.empty()) {
-		return false;
-	}
-	std::sort(baseColors.begin(), baseColors.end());
-
-	const std::string label = a_label.empty() ? a_definition.name : a_label;
-	std::string seed = label;
-	for (const auto& baseColor : baseColors) {
-		seed += "|" + baseColor;
-	}
-	const std::string id = std::format("{}_{:016X}", SanitizeFileComponent(label, "material"), Fnv1a64(seed));
-
-	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Materials";
-	std::error_code ec;
-	std::filesystem::create_directories(folder, ec);
-	if (ec) {
-		logger::error("[StockingMaterial] material asset directory creation failed: {}", ec.message());
-		return false;
-	}
-
-	json preview;
-	preview["normalStrength"] = a_definition.normalStrength;
-	preview["knitStrength"] = a_definition.knitStrength;
-	preview["knitShading"] = a_definition.knitShading;
-	preview["knitScale"] = a_definition.knitScale;
-	preview["knitRotation"] = a_definition.knitRotation;
-	preview["knitCustomPath"] = a_definition.knitCustomPath;
-	preview["knitTargetStd"] = a_definition.knitTargetStd;
-	preview["knitFlipY"] = a_definition.knitFlipY;
-	preview["tintMode"] = a_definition.tintMode;
-	preview["tintOverride"] = a_definition.tintOverride;
-	preview["alphaDrivenTint"] = std::clamp(a_definition.alphaDrivenTint, 0.0f, 1.0f);
-	preview["tintHue"] = a_definition.tintHue;
-	preview["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
-	preview["tintColorValue"] = std::clamp(a_definition.tintColorValue, 0.0f, 1.0f);
-	preview["tintKeepShading"] = a_definition.tintKeepShading;
-	preview["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
-	preview["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
-	preview["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
-
-	json runtime;
-	runtime["glossiness"] = a_definition.glossiness;
-	runtime["specularMult"] = a_definition.specularMult;
-	runtime["anisotropy"] = a_definition.anisotropy;
-	runtime["fineWeight"] = a_definition.fineWeight;
-	runtime["fiberRotation"] = a_definition.fiberRotation;
-	runtime["tintSpecularTint"] = a_definition.tintSpecularTint;
-	runtime["highlightHue"] = std::clamp(a_definition.highlightHue, 0.0f, 1.0f);
-	runtime["tintThickness"] = a_definition.tintThickness;
-
-	std::vector<std::string> markerFiles;
-	markerFiles.reserve(baseColors.size());
-	for (const auto& baseColor : baseColors) {
-		markerFiles.push_back(MakeMarkerFileName(baseColor));
-	}
-
-	json asset;
-	asset["formatVersion"] = 1;
-	asset["id"] = id;
-	asset["name"] = a_definition.name;
-	asset["label"] = label;
-	asset["sourceDefinition"] = std::filesystem::path(a_definition.sourceFile).filename().string();
-	asset["baseColors"] = baseColors;
-	asset["markers"] = markerFiles;
-	asset["texturesExported"] = a_texturesExported;
-	asset["preview"] = preview;
-	asset["runtime"] = runtime;
-
-	const std::filesystem::path assetPath = folder / (id + ".json");
-	std::ofstream out(assetPath, std::ios::binary | std::ios::trunc);
-	if (!out) {
-		logger::error("[StockingMaterial] material asset write failed: {}", assetPath.string());
-		return false;
-	}
-	out << asset.dump(2) << "\n";
-	if (!out) {
-		logger::error("[StockingMaterial] material asset write failed: {}", assetPath.string());
-		return false;
-	}
-
-	a_outPath = assetPath.generic_string();
-	logger::info("[StockingMaterial] exported material asset '{}' to '{}'", id, a_outPath);
-	return true;
 }
 
 bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) const
@@ -2079,6 +1740,16 @@ void StockingMaterial::DrawSettings()
 		RefreshCustomNormals();
 	}
 
+	// ------------------------------------------------------------------ global switch
+	{
+		Util::SectionCard card("##StockingGlobalSwitch", ICON_TI_POWER, T("feature.stocking_material.global_switch", "Global Switch"));
+		if (ImGui::Checkbox(T("feature.stocking_material.enable", "Enable Stocking Material"), &settings.enabled)) {
+			InvalidateGeometryLookupCache();
+			InvalidateAllRenderPassesImpl();
+		}
+		Util::SettingHint(T("feature.stocking_material.enable_hint", "Off completely stops all Stocking rendering. Active Equipment, presets and scan data are kept."), false);
+	}
+
 	if (!presets.empty()) {
 		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	} else {
@@ -2133,44 +1804,6 @@ void StockingMaterial::DrawSettings()
 		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
 	};
 
-	auto saveSnapshot = [&](bool a_asNew, bool a_exportTextures) {
-		std::string documentId;
-		if (a_asNew || exportDocuments.empty() || selectedExportDocument < 0 || selectedExportDocument >= static_cast<int>(exportDocuments.size())) {
-			documentId = NextExportDocumentId();
-		} else {
-			documentId = exportDocuments[selectedExportDocument].id;
-		}
-		std::string outPath;
-		std::size_t markerCount = 0;
-		const bool ok = SaveExportDocument(documentId, a_exportTextures, outPath, markerCount);
-		if (ok) {
-			RefreshExportDocuments(false);
-			for (int i = 0; i < static_cast<int>(exportDocuments.size()); ++i) {
-				if (_stricmp(exportDocuments[i].id.c_str(), documentId.c_str()) == 0) {
-					selectedExportDocument = i;
-					break;
-				}
-			}
-			exportStatus = a_exportTextures
-			    ? std::format("Saved document {} ({} marker(s)); texture baking is not implemented yet", documentId, markerCount)
-			    : std::format("Saved document {} ({} marker(s))", documentId, markerCount);
-			exportStatusOk = true;
-			exportStatusPending = a_exportTextures;
-			logger::info("[StockingMaterial] {} document '{}' ({} markers)", a_exportTextures ? "saved textures-pending" : "saved", documentId, markerCount);
-		} else {
-			exportStatus = "Save FAILED (no active equipment, invalid preset binding, or document write error)";
-			exportStatusOk = false;
-			exportStatusPending = false;
-		}
-	};
-	auto drawExportStatus = [&]() {
-		if (!exportStatus.empty()) {
-			const ImVec4 color = !exportStatusOk ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
-			    : (exportStatusPending ? ImVec4(1.0f, 0.72f, 0.25f, 1.0f) : ImVec4(0.2f, 0.8f, 0.2f, 1.0f));
-			Util::StatusBanner(ICON_TI_FILE_EXPORT, exportStatus.c_str(), color);
-		}
-	};
-
 	auto addPreset = [&]() {
 		if (presets.empty()) {
 			return;
@@ -2205,9 +1838,10 @@ void StockingMaterial::DrawSettings()
 			LoadCustomKnit(newPreset);
 		}
 		newPreset.dataTexture = CreateDataTexture(newPreset);
-		newPreset.dataSnapshot = MakeStockingParams(newPreset, previewActive);
+		newPreset.dataSnapshot = MakeStockingParams(newPreset, settings.enabled);
 		presets.push_back(std::move(newPreset));
 		settings.selectedPreset = static_cast<int>(presets.size()) - 1;
+		InvalidateGeometryLookupCache();
 		presetStatus = std::format("added {}", presets.back().name);
 		presetStatusOk = true;
 		logger::info("[StockingMaterial] added preset '{}'", presets.back().name);
@@ -2236,11 +1870,76 @@ void StockingMaterial::DrawSettings()
 		const std::string removedName = preset.name;
 		presets.erase(presets.begin() + settings.selectedPreset);
 		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
+		InvalidateGeometryLookupCache();
 		presetStatus = std::format("removed {}", removedName);
 		presetStatusOk = true;
 		logger::info("[StockingMaterial] deleted preset '{}'", removedName);
 	};
 
+	// ------------------------------------------------------------------ target garment
+	{
+		Util::SectionCard card("##StockingTargetGarment", ICON_TI_CROSSHAIR, T("feature.stocking_material.target_garment", "Scan Equipped Garments"));
+		ImGui::PushID("StockingTargetGarment");
+		if (Util::Button(T("feature.stocking_material.scan_garments", "Scan equipped garments"))) {
+			ScanEquippedGarments();
+		}
+		ImGui::SameLine();
+		if (Util::Button(scanListCollapsed ? T("feature.stocking_material.expand_scan_list", "Expand list") : T("feature.stocking_material.collapse_scan_list", "Collapse list"))) {
+			scanListCollapsed = !scanListCollapsed;
+		}
+		if (!scanStatus.empty()) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("%s", scanStatus.c_str());
+		}
+		if (!scanListCollapsed) {
+		if (scanEntries.empty()) {
+			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
+		} else {
+			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it."), false);
+			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
+				const auto& entry = scanEntries[i];
+				ImGui::PushID(i);
+				const std::string label = std::format("{}  ({} mesh)", entry.name, entry.meshCount);
+				if (ImGui::Selectable(label.c_str(), selectedScanIndex == i)) {
+					SelectScanEntry(i);
+				}
+				ImGui::PopID();
+				const std::string displayPath = GetScanEntryDisplayPath(entry);
+				ImGui::TextDisabled("    %s", displayPath.c_str());
+			}
+		}
+		}
+		if (!targetStatus.empty()) {
+			Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, targetStatus.c_str(), ImVec4(1.0f, 0.6f, 0.25f, 1.0f));
+		}
+		if (!previewTargetTextures.empty()) {
+			ImGui::Separator();
+			ImGui::TextWrapped("%s: %s", T("feature.stocking_material.preview_target_current", "Preview target"), previewTargetName.c_str());
+			ImGui::TextDisabled(T("feature.stocking_material.preview_target_count", "%u BaseColor path(s) in the active target"), static_cast<unsigned>(previewTargetTextures.size()));
+			const bool hasProvisional = std::any_of(definitions.begin(), definitions.end(), [](const StockingDefinition& d) {
+				return d.provisional;
+			});
+			ImGui::BeginDisabled(!hasProvisional);
+			if (Util::Button(T("feature.stocking_material.add_equipment", "Add to Active Equipment"))) {
+				std::string addedPath;
+				if (CommitProvisionalTarget(addedPath)) {
+					presetStatus = std::format("added equipment {}", std::filesystem::path(addedPath).filename().string());
+					presetStatusOk = true;
+				} else {
+					presetStatus = "failed to add equipment";
+					presetStatusOk = false;
+				}
+			}
+			ImGui::EndDisabled();
+			ImGui::SameLine();
+			if (Util::Button(T("feature.stocking_material.clear_target", "Clear Preview"))) {
+				ClearPreviewTarget();
+			}
+		}
+		ImGui::PopID();
+	}
+
+	settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	// ------------------------------------------------------------------ active equipment
 	{
 	Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.active_equipment", "Active Equipment"));
@@ -2276,6 +1975,7 @@ void StockingMaterial::DrawSettings()
 				if (ImGui::Selectable(presets[p].name.c_str(), selected)) {
 					definitions[i].presetId = presets[p].presetId;
 					SaveDefinition(definitions[i]);
+					InvalidateGeometryLookupCache();
 				}
 				if (selected) {
 					ImGui::SetItemDefaultFocus();
@@ -2350,6 +2050,7 @@ void StockingMaterial::DrawSettings()
 			if (Util::Button(T("feature.stocking_material.update_preset", "Update"))) {
 				const auto& preset = presets[settings.selectedPreset];
 				if (SaveDefinition(preset)) {
+					InvalidateGeometryLookupCache();
 					presetStatus = std::format("updated {}", preset.name);
 					presetStatusOk = true;
 					logger::info("[StockingMaterial] updated preset '{}'", preset.name);
@@ -2366,214 +2067,15 @@ void StockingMaterial::DrawSettings()
 		}
 	}
 
-	// ------------------------------------------------------------------ export documents
-	{
-		Util::SectionCard card("##StockingExport", ICON_TI_FILE_EXPORT, T("feature.stocking_material.export_section", "Export"));
-
-		if (exportDocuments.empty()) {
-			ImGui::TextDisabled("%s", T("feature.stocking_material.export_documents_empty", "No export documents. Save Selected creates Document 1."));
-		} else {
-			ImGui::PushID("StockingExportDocumentRow");
-			for (int i = 0; i < static_cast<int>(exportDocuments.size()); ++i) {
-				ImGui::PushID(i);
-				const bool selected = selectedExportDocument == i;
-				if (selected) {
-					ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-				}
-				const bool applied = _stricmp(settings.appliedExportDocument.c_str(), exportDocuments[i].id.c_str()) == 0;
-				const std::string label = applied ? exportDocuments[i].name + " [Applied]" : exportDocuments[i].name;
-				if (Util::Button(label.c_str())) {
-					selectedExportDocument = i;
-				}
-				if (selected) {
-					ImGui::PopStyleColor();
-				}
-				ImGui::PopID();
-				if (i + 1 < static_cast<int>(exportDocuments.size()) && (i + 1) % 4 != 0) {
-					ImGui::SameLine();
-				}
-			}
-			ImGui::PopID();
-		}
-		ImGui::PushID("StockingExportActions");
-		if (Util::Button(T("feature.stocking_material.export_new_document", "+ New Document"))) {
-			saveSnapshot(true, false);
-		}
-		ImGui::SameLine();
-		if (Util::Button(T("feature.stocking_material.export_save_selected", "Save Selected"))) {
-			saveSnapshot(false, false);
-		}
-		ImGui::SameLine();
-		if (Util::Button(T("feature.stocking_material.export_textures", "Export Textures"))) {
-			saveSnapshot(false, true);
-		}
-		ImGui::SameLine();
-		const bool hasDocuments = !exportDocuments.empty() && selectedExportDocument >= 0 && selectedExportDocument < static_cast<int>(exportDocuments.size());
-		ImGui::BeginDisabled(!hasDocuments);
-		if (Util::Button(T("feature.stocking_material.export_delete_document", "Delete Document"))) {
-			const std::string id = exportDocuments[selectedExportDocument].id;
-			const std::filesystem::path file = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Documents" / (id + ".json");
-			std::error_code ec;
-			if (std::filesystem::remove(file, ec)) {
-				if (_stricmp(settings.appliedExportDocument.c_str(), id.c_str()) == 0) {
-					settings.appliedExportDocument.clear();
-					ClearExportedRuntimeState();
-				}
-				RefreshExportDocuments(false);
-				InvalidatePlayerRenderPasses();
-				exportStatus = std::format("Deleted document {}; applied state invalidated if it was active", id);
-				exportStatusOk = true;
-				exportStatusPending = false;
-			} else {
-				exportStatus = std::format("No document file found for {}", id);
-				exportStatusOk = false;
-				exportStatusPending = false;
-			}
-		}
-		ImGui::EndDisabled();
-		ImGui::SameLine();
-		ImGui::BeginDisabled(!hasDocuments);
-		if (Util::Button(T("feature.stocking_material.export_apply", "Apply"))) {
-			const std::string id = exportDocuments[selectedExportDocument].id;
-			if (LoadExportDocument(id)) {
-				settings.appliedExportDocument = id;
-				exportStatus = std::format("Applied document {}", id);
-				exportStatusOk = true;
-				exportStatusPending = false;
-			} else {
-				settings.appliedExportDocument.clear();
-				ClearExportedRuntimeState();
-				exportStatus = std::format("Apply FAILED for document {}", id);
-				exportStatusOk = false;
-				exportStatusPending = false;
-			}
-			InvalidatePlayerRenderPasses();
-		}
-		ImGui::EndDisabled();
-		ImGui::SameLine();
-		if (Util::Button(T("feature.stocking_material.export_refresh", "Refresh"))) {
-			RefreshExportDocuments(true);
-			InvalidatePlayerRenderPasses();
-			if (!settings.appliedExportDocument.empty()) {
-				exportStatus = std::format("Refreshed documents; applied {}", settings.appliedExportDocument);
-				exportStatusOk = true;
-			} else {
-				exportStatus = "Refreshed documents; no document is applied";
-				exportStatusOk = false;
-			}
-			exportStatusPending = false;
-		}
-		ImGui::PopID();
-
-		if (!settings.appliedExportDocument.empty()) {
-			std::string appliedName = settings.appliedExportDocument;
-			for (const auto& doc : exportDocuments) {
-				if (_stricmp(doc.id.c_str(), settings.appliedExportDocument.c_str()) == 0) {
-					appliedName = doc.name;
-					break;
-				}
-			}
-			ImGui::TextColored(ImVec4(0.35f, 0.9f, 0.45f, 1.0f), "%s: %s", T("feature.stocking_material.export_applied", "Applied"), appliedName.c_str());
-		} else {
-			ImGui::TextDisabled("%s", T("feature.stocking_material.export_not_applied", "Applied: none - Preview and Runtime use Active Equipment directly"));
-		}
-		Util::SettingHint(T("feature.stocking_material.export_hint", "Documents are snapshots of all Active Equipment plus each equipment's selected preset. Save Selected updates the selected document; + New Document saves a new snapshot. Preview and Runtime use Active Equipment directly; applying a document is not required for rendering. Delete Document removes only that document, and Refresh reloads documents from disk. Presets are never deleted by these actions."), false);
-		drawExportStatus();
-	}
-
-
-	// ------------------------------------------------------------------ target garment
-	{
-		Util::SectionCard card("##StockingTargetGarment", ICON_TI_CROSSHAIR, T("feature.stocking_material.target_garment", "Scan Equipped Garments"));
-		ImGui::PushID("StockingTargetGarment");
-		if (Util::Button(T("feature.stocking_material.scan_garments", "Scan equipped garments"))) {
-			ScanEquippedGarments();
-		}
-		ImGui::SameLine();
-		if (Util::Button(scanListCollapsed ? T("feature.stocking_material.expand_scan_list", "Expand list") : T("feature.stocking_material.collapse_scan_list", "Collapse list"))) {
-			scanListCollapsed = !scanListCollapsed;
-		}
-		if (!scanStatus.empty()) {
-			ImGui::SameLine();
-			ImGui::TextDisabled("%s", scanStatus.c_str());
-		}
-		if (!scanListCollapsed) {
-		if (scanEntries.empty()) {
-			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
-		} else {
-			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it."), false);
-			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
-				const auto& entry = scanEntries[i];
-				ImGui::PushID(i);
-				const std::string label = std::format("{}  ({} mesh)", entry.name, entry.meshCount);
-				if (ImGui::Selectable(label.c_str(), selectedScanIndex == i)) {
-					SelectScanEntry(i);
-				}
-				ImGui::PopID();
-				const std::string displayPath = GetScanEntryDisplayPath(entry);
-				ImGui::TextDisabled("    %s", displayPath.c_str());
-			}
-		}
-		}
-		if (!targetStatus.empty()) {
-			Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, targetStatus.c_str(), ImVec4(1.0f, 0.6f, 0.25f, 1.0f));
-		}
-		if (!previewTargetTextures.empty()) {
-			ImGui::Separator();
-			ImGui::TextWrapped("%s: %s", T("feature.stocking_material.preview_target_current", "Preview target"), previewTargetName.c_str());
-			ImGui::TextDisabled(T("feature.stocking_material.preview_target_count", "%u BaseColor path(s) in the active target"), static_cast<unsigned>(previewTargetTextures.size()));
-			const bool hasProvisional = std::any_of(definitions.begin(), definitions.end(), [](const StockingDefinition& d) {
-				return d.provisional;
-			});
-			ImGui::BeginDisabled(!hasProvisional);
-			if (Util::Button(T("feature.stocking_material.add_equipment", "Add to Active Equipment"))) {
-				std::string addedPath;
-				if (CommitProvisionalTarget(addedPath)) {
-					presetStatus = std::format("added equipment {}", std::filesystem::path(addedPath).filename().string());
-					presetStatusOk = true;
-				} else {
-					presetStatus = "failed to add equipment";
-					presetStatusOk = false;
-				}
-			}
-			ImGui::EndDisabled();
-			ImGui::SameLine();
-			if (Util::Button(T("feature.stocking_material.clear_target", "Clear Preview"))) {
-				ClearPreviewTarget();
-			}
-		}
-		ImGui::PopID();
-	}
-
-	settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	StockingDefinition& def = presets[settings.selectedPreset];
 
-	// ------------------------------------------------------------------ preview controls
+	// ------------------------------------------------------------------ runtime shader
 	{
-		Util::SectionCard card("##StockingPreview", ICON_TI_EYE, T("feature.stocking_material.preview", "Preview"));
-		if (previewActive) {
-			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
-				previewActive = false;
-				settings.previewMode = false;
-				InvalidatePlayerRenderPasses();
-			}
-		} else {
-			if (Util::Button(T("feature.stocking_material.start_preview", "Start Preview"))) {
-				previewActive = true;
-				settings.previewMode = true;
-				InvalidatePlayerRenderPasses();
-			}
-		}
-		if (previewActive) {
-			ImGui::Separator();
-			ImGui::TextDisabled("%s", T("feature.stocking_material.section_runtime", "Runtime Shader"));
-			Util::SettingHint(T("feature.stocking_material.section_runtime_hint", "These values remain in the CS shader at runtime; they are not baked."), false);
-			drawRuntimeShader(def);
-		}
-
+		Util::SectionCard card("##StockingRuntime", ICON_TI_SUN, T("feature.stocking_material.section_runtime", "Runtime Shader"));
+		Util::SettingHint(T("feature.stocking_material.section_runtime_hint", "These values remain in the CS shader at runtime; they are not baked."), false);
+		drawRuntimeShader(def);
 	}
 
-	if (previewActive) {
 		// ------------------------------------------------------------------ bake: BaseColor
 		{
 			Util::SectionCard card("##StockingBakeBaseColor", ICON_TI_PALETTE, T("feature.stocking_material.section_bake_basecolor", "Bake → BaseColor"));
@@ -2695,8 +2197,6 @@ void StockingMaterial::DrawSettings()
 			}
 		}
 
-	}
-
 
 	// ------------------------------------------------------------------ save
 	{
@@ -2712,17 +2212,10 @@ void StockingMaterial::DrawSettings()
 		}
 	}
 
-	// Refresh parameter textures for live presets every frame. The bake-preview gate
-	// toggles with Start/Stop Preview.
+	// Refresh parameter textures for live presets every frame. Bake previews follow
+	// the global enable switch.
 	for (auto& preset : presets) {
-		const auto values = MakeStockingParams(preset, previewActive);
-		if (values != preset.dataSnapshot || !preset.dataTexture) {
-			preset.dataTexture = CreateDataTexture(preset);
-			preset.dataSnapshot = values;
-		}
-	}
-	for (auto& preset : exportedPresets) {
-		const auto values = MakeStockingParams(preset, previewActive);
+		const auto values = MakeStockingParams(preset, settings.enabled);
 		if (values != preset.dataSnapshot || !preset.dataTexture) {
 			preset.dataTexture = CreateDataTexture(preset);
 			preset.dataSnapshot = values;

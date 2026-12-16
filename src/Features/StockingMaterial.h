@@ -3,9 +3,11 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Buffer.h"
@@ -113,10 +115,6 @@ public:
 	const StockingDefinition* FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Finds a preset by its stable id. */
 	const StockingDefinition* FindPreset(const std::string& a_id) const;
-	const StockingDefinition* FindExportedPreset(const std::string& a_id) const;
-	bool SaveExportDocument(const std::string& a_documentId, bool a_exportTextures, std::string& a_outPath, std::size_t& a_outMarkerCount) const;
-	void RefreshExportDocuments(bool a_reloadApplied = true);
-	bool LoadExportDocument(const std::string& a_documentId);
 	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
 	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry = nullptr) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
@@ -132,17 +130,6 @@ public:
 
 	std::vector<StockingDefinition> definitions;  // active equipment entries
 	std::vector<StockingDefinition> presets;      // pure parameter presets
-	std::vector<StockingDefinition> exportedEquipment;  // runtime bindings loaded from the applied export document
-	std::vector<StockingDefinition> exportedPresets;
-	std::unordered_map<std::string, std::size_t> exportedByTexture;
-	bool exportedBindingsLoaded = false;
-	struct ExportDocumentInfo
-	{
-		std::string id;
-		std::string name;
-	};
-	std::vector<ExportDocumentInfo> exportDocuments;
-	int selectedExportDocument = -1;
 	std::unordered_map<std::string, std::size_t> byTexture;
 	std::string status;
 	bool loadedDefinitions = false;
@@ -155,21 +142,16 @@ public:
 	{
 		int selectedDefinition = 0;
 		int selectedPreset = 0;
-		bool previewMode = true;  // true = live Preview (persistent), false = Replacement + Runtime
-		std::string appliedExportDocument;  // export document id currently applied to runtime
+		bool enabled = true;  // global Stocking rendering switch
 	} settings;
 
 	// UI state
 	std::string saveStatus;
 	bool saveStatusOk = true;
-	bool previewActive = true;
 	std::atomic<bool> shaderHijackTest{ true };  // validation mode: keep native/PBR material, force our shader
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
-	std::string exportStatus;
-	bool exportStatusOk = true;
 	std::string presetStatus;
 	bool presetStatusOk = true;
-	bool exportStatusPending = false;
 	bool customNormalsScanned = false;
 	bool scanListCollapsed = false;
 	int selectedScanIndex = -1;
@@ -194,8 +176,6 @@ private:
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
-	bool ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const;
-	bool ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, bool a_texturesExported, std::string& a_outPath) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
 	int CreateProvisionalTarget(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
@@ -203,9 +183,10 @@ private:
 	void RemoveProvisionalTarget();
 	void RebuildTextureIndex();
 	void InvalidatePlayerRenderPasses();
+	void InvalidateGeometryLookupCache();
+	std::pair<const StockingDefinition*, const StockingDefinition*> ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	int CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
 	void RefreshCustomNormals();
-	void ClearExportedRuntimeState();
-	std::string NextExportDocumentId() const;
+	mutable std::atomic<std::uint64_t> geometryLookupEpoch{ 1 };
 };
