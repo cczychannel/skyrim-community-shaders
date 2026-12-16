@@ -4271,7 +4271,7 @@
     "feature.stocking_material.description": "A fabric material type parallel to the native lighting materials, with anisotropic highlights driven by per-material definitions.",
     "feature.stocking_material.emission": "Emission",
     "feature.stocking_material.emission_hint": "Preview-only effect: shown while previewing; it is not baked into BaseColor/Normal and not part of the final material.",
-    "feature.stocking_material.empty": "No active equipment loaded.",
+    "feature.stocking_material.empty": "No active equipment loaded. Scan equipped garments and add one below.",
     "feature.stocking_material.export_hint": "Export Marker + Parameters writes BaseColor markers and the material parameter asset without baking textures. Export Textures is the separate baked-texture path; it also writes the same markers and parameters and will add baked BaseColor/Normal when the baker is implemented.",
     "feature.stocking_material.export_marker_params": "Export Marker + Parameters",
     "feature.stocking_material.export_section": "Export",

@@ -409,7 +409,8 @@ namespace
 			}
 
 			auto& feature = globals::features::stockingMaterial;
-			if (!feature.loaded || !feature.loadedDefinitions) {
+			const bool runtimeBindingsOnly = !feature.previewActive && feature.exportedBindingsLoaded;
+			if (!feature.loaded || (!feature.loadedDefinitions && !runtimeBindingsOnly)) {
 				return renderPasses;
 			}
 
@@ -572,7 +573,8 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (feature.loaded && feature.loadedDefinitions && a_pass && a_pass->shaderProperty) {
+			const bool runtimeBindingsOnly = !feature.previewActive && feature.exportedBindingsLoaded;
+			if (feature.loaded && (feature.loadedDefinitions || runtimeBindingsOnly) && a_pass && a_pass->shaderProperty) {
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
@@ -1453,6 +1455,7 @@ int StockingMaterial::CreateProvisionalTarget(const ScanEntry& a_entry, const st
 
 	const int index = static_cast<int>(definitions.size());
 	definitions.push_back(std::move(newDef));
+	loadedDefinitions = true;
 	RebuildTextureIndex();
 	InvalidatePlayerRenderPasses();
 	logger::info("[StockingMaterial] preview candidate '{}' uses preset '{}'", label, definitions[index].presetId);
@@ -1472,6 +1475,7 @@ void StockingMaterial::RemoveProvisionalTarget()
 	}
 	if (removed) {
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, std::max(0, static_cast<int>(definitions.size()) - 1));
+		loadedDefinitions = !definitions.empty();
 		RebuildTextureIndex();
 		InvalidatePlayerRenderPasses();
 	}
@@ -1515,6 +1519,7 @@ bool StockingMaterial::CommitProvisionalTarget(std::string& a_outPath)
 		def.provisional = true;
 		return false;
 	}
+	loadedDefinitions = !definitions.empty();
 	RebuildTextureIndex();
 	InvalidatePlayerRenderPasses();
 	settings.selectedDefinition = provisionalIndex;
@@ -1995,8 +2000,7 @@ void StockingMaterial::DrawSettings()
 	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each equipment row resolves its own BaseColor paths and selected preset."), false);
 
 	if (definitions.empty()) {
-		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded."));
-		return;
+		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded. Scan equipped garments and add one below."));
 	}
 
 	int deleteEquipmentIndex = -1;
@@ -2052,9 +2056,9 @@ void StockingMaterial::DrawSettings()
 	}
 	if (definitions.empty()) {
 		settings.selectedDefinition = 0;
-		return;
+	} else {
+		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 	}
-	settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 
 	// ------------------------------------------------------------------ target garment
 	{
