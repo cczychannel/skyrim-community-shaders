@@ -910,13 +910,9 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 		return nullptr;
 	}
 	const std::string normalized = NormalizeTexturePath(name);
-	if (!previewTargetTextures.empty()) {
-		if (previewTargetTextures.find(normalized) == previewTargetTextures.end() || definitions.empty()) {
-			return nullptr;
-		}
-		const int index = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
-		return &definitions[index];
-	}
+	// Each equipped material always resolves its own definition. Selecting a preview
+	// target only chooses which definition is edited/exported; it must not turn other
+	// outfits' shaders on or off (that cached pass state cannot be undone reliably).
 	const auto it = byTexture.find(normalized);
 	return it != byTexture.end() ? &definitions[it->second] : nullptr;
 }
@@ -1345,7 +1341,7 @@ void StockingMaterial::DrawSettings()
 		if (scanEntries.empty()) {
 			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to start previewing it with the current definition's sliders."), false);
 		} else {
-			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select one equipped garment to start preview mode. Export Marker + Parameters exports markers and the material parameter asset for the selected garment."), false);
+			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Selecting an equipped garment switches to the definition containing its BaseColor and becomes the edit/export target. Each definition is its own preset; other equipped outfits keep their own definitions and parameters."), false);
 			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
 				const auto& entry = scanEntries[i];
 				ImGui::PushID(i);
