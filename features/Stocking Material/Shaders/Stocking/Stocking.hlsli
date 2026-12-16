@@ -18,7 +18,7 @@
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
 //   texel 4: AO strength, tint colour brightness (HSB value), emission strength, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
-//   texel 6: highlight hue (0..1 turns), reserved, reserved, reserved
+//   texel 6: highlight hue (0..1 turns), bake-preview enabled (1/0), reserved, reserved
 // t104/t107 are unused by other lighting-shader features (t124 is used by LandscapeSeams
 // and t125-t127 by ViewAtmosphere, which caused a shader-compile register collision).
 Texture2D<float4> TexStockingParams : register(t104);
@@ -29,6 +29,11 @@ namespace Stocking
 	float4 Param(int a_index)
 	{
 		return TexStockingParams.SampleLevel(SampColorSampler, float2((a_index + 0.5) / 8.0, 0.5), 0);
+	}
+
+	float BakePreviewEnabled()
+	{
+		return Param(6).y;
 	}
 
 	float3 FibreAxis(float3 a_fibre, float3 a_normal, float a_rotSin, float a_rotCos)
@@ -59,6 +64,9 @@ namespace Stocking
 	/** @brief Applies the stocking colour model to material.BaseColor (before the lighting composite). */
 	void ApplyBaseColor(inout MaterialProperties a_material, float a_sourceAlpha)
 	{
+		if (BakePreviewEnabled() <= 0.5) {
+			return;
+		}
 		const float4 params2 = Param(2);
 		const float4 params3 = Param(3);
 		const float4 params4 = Param(4);
@@ -143,13 +151,16 @@ namespace Stocking
 		const float3 fibre = T;
 
 		// Base normal map and the geometric normal are independent perturbations.
-		const float normalStrength = saturate(params1.x);
+		// Stopped preview keeps the original material normal fully and removes the bake-only
+		// weave normal; the runtime highlight still runs.
+		const bool bakePreview = BakePreviewEnabled() > 0.5;
+		const float normalStrength = bakePreview ? saturate(params1.x) : 1.0;
 		const float3 mapped = normalize(lerp(N, a_context.worldNormal, normalStrength));
 		float3 tilt = mapped - N * dot(mapped, N);
 
 		// Tiling knit normal: additive relief, a first-order swing of the fibre axis, and
 		// thread-trough shading.
-		const float knit = saturate(params1.z);
+		const float knit = bakePreview ? saturate(params1.z) : 0.0;
 		if (knit > 0.0) {
 			const float knitScale = max(params5.x, 0.01);
 			const float2 knitUv = a_uv * knitScale;
@@ -227,6 +238,9 @@ namespace Stocking
 	/** @brief Self-illumination (the emission slider) of the tinted fabric colour. */
 	float3 Emission(MaterialProperties a_material)
 	{
+		if (BakePreviewEnabled() <= 0.5) {
+			return float3(0.0, 0.0, 0.0);
+		}
 		return a_material.BaseColor * max(Param(4).z, 0.0);
 	}
 
@@ -257,6 +271,9 @@ namespace Stocking
 	 */
 	float4 ApplyOcclusionOverlay(float4 a_colorAlpha, float2 a_uv)
 	{
+		if (BakePreviewEnabled() <= 0.5) {
+			return a_colorAlpha;
+		}
 		const float aoStrength = saturate(Param(4).x);
 		const float t = saturate(SampleWeaveAo(a_uv) * aoStrength);
 		if (t <= 0.0) {
@@ -279,6 +296,9 @@ namespace Stocking
 	 */
 	float ApplyOpacity(float a_alpha)
 	{
+		if (BakePreviewEnabled() <= 0.5) {
+			return a_alpha;
+		}
 		const float transparency = saturate(Param(4).w);
 		const float overall = saturate(Param(5).z);
 		const float alphaBeforeOverall = saturate(a_alpha * (1.0 - transparency));

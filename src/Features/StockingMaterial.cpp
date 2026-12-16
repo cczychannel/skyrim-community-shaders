@@ -362,7 +362,7 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	std::array<float, 32> MakeStockingParams(const StockingDefinition& a_definition)
+	std::array<float, 32> MakeStockingParams(const StockingDefinition& a_definition, bool a_previewActive)
 	{
 		return {
 			a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight,
@@ -371,7 +371,7 @@ namespace
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
 			a_definition.aoStrength, a_definition.tintColorValue, a_definition.emission, a_definition.transparency,
 			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
-			a_definition.highlightHue, 0.0f, 0.0f, 0.0f,
+			a_definition.highlightHue, a_previewActive ? 1.0f : 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
 		};
 	}
@@ -821,7 +821,7 @@ eastl::unique_ptr<Texture2D> StockingMaterial::CreateDataTexture(const StockingD
 		return nullptr;
 	}
 
-	const auto values = MakeStockingParams(a_definition);
+	const auto values = MakeStockingParams(a_definition, previewActive);
 
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = 8;
@@ -857,6 +857,7 @@ void StockingMaterial::RebuildDataTextures()
 {
 	for (auto& def : definitions) {
 		def.dataTexture = CreateDataTexture(def);
+		def.dataSnapshot = MakeStockingParams(def, previewActive);
 	}
 }
 
@@ -957,6 +958,7 @@ void StockingMaterial::ScanEquippedGarments()
 {
 	scanEntries.clear();
 	scanStatus.clear();
+	targetStatus.clear();
 	selectedScanIndex = -1;
 
 	auto* player = RE::PlayerCharacter::GetSingleton();
@@ -1000,8 +1002,6 @@ void StockingMaterial::SelectScanEntry(int a_index)
 		return;
 	}
 	const auto& entry = scanEntries[a_index];
-	selectedScanIndex = a_index;
-	previewTargetName = entry.name;
 
 	std::unordered_set<std::string> entryTextures;
 	for (const auto& texture : entry.textures) {
@@ -1010,9 +1010,8 @@ void StockingMaterial::SelectScanEntry(int a_index)
 			entryTextures.insert(normalized);
 		}
 	}
-	previewTargetTextures.clear();
 	if (entryTextures.empty()) {
-		previewActive = true;
+		targetStatus = T("feature.stocking_material.target_needs_definition", "No BaseColor path was found for this garment.");
 		return;
 	}
 
@@ -1038,28 +1037,36 @@ void StockingMaterial::SelectScanEntry(int a_index)
 				}
 			}
 		}
-		if (chosen >= 0) {
-			settings.selectedDefinition = chosen;
-			std::unordered_set<std::string> definitionTextures;
-			for (const auto& texture : definitions[chosen].textures) {
-				definitionTextures.insert(NormalizeTexturePath(texture));
-			}
-			for (const auto& texture : entryTextures) {
-				if (definitionTextures.find(texture) != definitionTextures.end()) {
-					previewTargetTextures.insert(texture);
-				}
-			}
-		}
 	}
-	// No definition matched this subtree yet: still let the current definition's sliders drive it.
-	if (previewTargetTextures.empty()) {
-		previewTargetTextures = std::move(entryTextures);
+	if (chosen < 0) {
+		targetStatus = T("feature.stocking_material.target_needs_definition", "No loaded definition includes this garment's BaseColor. Add its texture paths to a definition, then scan and select it again.");
+		logger::warn("[StockingMaterial] target '{}' has no BaseColor in any loaded definition", entry.name);
+		return;
 	}
 
+	std::unordered_set<std::string> targetTextures;
+	std::unordered_set<std::string> definitionTextures;
+	for (const auto& texture : definitions[chosen].textures) {
+		definitionTextures.insert(NormalizeTexturePath(texture));
+	}
+	for (const auto& texture : entryTextures) {
+		if (definitionTextures.find(texture) != definitionTextures.end()) {
+			targetTextures.insert(texture);
+		}
+	}
+	if (targetTextures.empty()) {
+		targetStatus = T("feature.stocking_material.target_needs_definition", "No loaded definition includes this garment's BaseColor. Add its texture paths to a definition, then scan and select it again.");
+		return;
+	}
+
+	selectedScanIndex = a_index;
+	previewTargetName = entry.name;
+	previewTargetTextures = std::move(targetTextures);
+	settings.selectedDefinition = chosen;
 	previewActive = true;
-	const int defIndex = definitions.empty() ? -1 : std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+	targetStatus.clear();
 	logger::info("[StockingMaterial] preview target '{}': {} BaseColor path(s), definition '{}'",
-		previewTargetName, previewTargetTextures.size(), defIndex >= 0 ? definitions[defIndex].name : std::string("<none>"));
+		previewTargetName, previewTargetTextures.size(), definitions[chosen].name);
 }
 
 void StockingMaterial::ClearPreviewTarget()
@@ -1067,6 +1074,18 @@ void StockingMaterial::ClearPreviewTarget()
 	selectedScanIndex = -1;
 	previewTargetName.clear();
 	previewTargetTextures.clear();
+	targetStatus.clear();
+}
+
+std::string StockingMaterial::GetScanEntryDisplayPath(const ScanEntry& a_entry) const
+{
+	for (const auto& texture : a_entry.textures) {
+		const std::string normalized = NormalizeTexturePath(texture);
+		if (byTexture.find(normalized) != byTexture.end()) {
+			return normalized;
+		}
+	}
+	return a_entry.textures.empty() ? std::string{} : NormalizeTexturePath(a_entry.textures.front());
 }
 
 bool StockingMaterial::ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const
@@ -1219,10 +1238,12 @@ void StockingMaterial::DrawSettings()
 					SelectScanEntry(i);
 				}
 				ImGui::PopID();
-				for (const auto& texture : entry.textures) {
-					ImGui::TextDisabled("    %s", texture.c_str());
-				}
+				const std::string displayPath = GetScanEntryDisplayPath(entry);
+				ImGui::TextDisabled("    %s", displayPath.c_str());
 			}
+		}
+		if (!targetStatus.empty()) {
+			Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, targetStatus.c_str(), ImVec4(1.0f, 0.6f, 0.25f, 1.0f));
 		}
 		if (!previewTargetTextures.empty()) {
 			ImGui::Separator();
@@ -1297,14 +1318,14 @@ void StockingMaterial::DrawSettings()
 		if (Util::Button(T("feature.stocking_material.output_textures", "Output Textures"))) {
 			requestTextureExport();
 		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "Stop Preview hides the preview/bake sections; Runtime Shader stays available. Output Textures exports markers for the selected garment (or the current definition if no target is selected) to Data\\StockingMaterials\\Installed; texture baking is next."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_hint", "Stop Preview disables the bake/texture preview effects and hides those sections; Runtime Shader stays active. Output Textures exports markers for the selected garment (or the current definition if no target is selected) to Data\\StockingMaterials\\Installed; texture baking is next."), false);
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
 		}
 		Util::SettingHint(T("feature.stocking_material.hijack_test_hint", "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. Final interception will use installed BaseColor-path markers. Uncheck to restore the old material-conversion path."), false);
 		if (!previewActive) {
-			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — standby. Runtime Shader remains editable; the model keeps the last previewed material."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
+			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — bake/texture preview is off; Runtime Shader stays active."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}
 		drawExportStatus();
 	}
@@ -1494,13 +1515,13 @@ void StockingMaterial::DrawSettings()
 		}
 	}
 
-	// Runtime Shader stays editable in standby, so refresh the data texture whenever a
-	// visible runtime slider changes (the bake/preview sections are simply hidden).
-	{
-		const auto values = MakeStockingParams(def);
-		if (values != def.dataSnapshot || !def.dataTexture) {
-			def.dataTexture = CreateDataTexture(def);
-			def.dataSnapshot = values;
+	// Runtime Shader stays editable in standby. Rebuild every definition's parameter
+	// texture when its values change, including the bake-preview gate toggled by Stop/Start.
+	for (auto& definition : definitions) {
+		const auto values = MakeStockingParams(definition, previewActive);
+		if (values != definition.dataSnapshot || !definition.dataTexture) {
+			definition.dataTexture = CreateDataTexture(definition);
+			definition.dataSnapshot = values;
 		}
 	}
 }
@@ -1517,11 +1538,10 @@ void StockingMaterial::DrawDebugSection()
 		ImGui::SameLine();
 		ImGui::TextDisabled("%s", scanStatus.c_str());
 	}
-	section.Hint(T(TKEY("scan_hint"), "Read-only list of equipped garment subtrees and their diffuse textures."));
+	section.Hint(T(TKEY("scan_hint"), "Read-only list of equipped garment subtrees with one representative BaseColor path."));
 	for (const auto& entry : scanEntries) {
 		ImGui::BulletText(T(TKEY("scan_mesh"), "%s (%u mesh)"), entry.name.c_str(), entry.meshCount);
-		for (const auto& texture : entry.textures) {
-			ImGui::TextDisabled("    %s", texture.c_str());
-		}
+		const std::string displayPath = GetScanEntryDisplayPath(entry);
+		ImGui::TextDisabled("    %s", displayPath.c_str());
 	}
 }

@@ -138,6 +138,7 @@ public:
 	int selectedScanIndex = -1;
 	std::string previewTargetName;
 	std::unordered_set<std::string> previewTargetTextures;
+	std::string targetStatus;
 
 	struct ScanEntry
 	{
@@ -158,5 +159,6 @@ private:
 	bool ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
+	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
 	void RefreshCustomNormals();
 };
