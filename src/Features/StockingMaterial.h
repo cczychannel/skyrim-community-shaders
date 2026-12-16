@@ -163,6 +163,7 @@ public:
 	bool presetStatusOk = true;
 	bool exportStatusPending = false;
 	bool customNormalsScanned = false;
+	bool scanListCollapsed = false;
 	int selectedScanIndex = -1;
 	std::string previewTargetName;
 	std::unordered_set<std::string> previewTargetTextures;
