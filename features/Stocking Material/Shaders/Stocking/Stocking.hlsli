@@ -212,10 +212,11 @@ namespace Stocking
 		// Same HSB target colour as ApplyBaseColor (used by Thickness).
 		const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
 
-		// Highlight Tint has its own hue; saturation/brightness still come from the main tint
-		// parameters for now.
+		// Highlight colour is a runtime-only feature: its hue comes purely from
+		// Highlight Hue (HSB H at full saturation/value), independent of the main tint's
+		// hue/saturation/brightness. Highlight Tint only controls the mix strength.
 		const float3 highlightHueUnit = saturate(abs(frac(params6.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-		const float3 highlightTarget = params4.y * lerp(float3(1.0, 1.0, 1.0), highlightHueUnit, saturate(params2.y));
+		const float3 highlightTarget = max(highlightHueUnit, 0.02);
 
 		// Highlight tint is independent of Coverage and Thickness.
 		if (params3.z > 0.0) {

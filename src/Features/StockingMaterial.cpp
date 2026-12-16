@@ -29,7 +29,8 @@
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	StockingMaterial::Settings,
-	selectedDefinition)
+	selectedDefinition,
+	previewMode)
 
 namespace
 {
@@ -50,6 +51,28 @@ namespace
 			hash *= 1099511628211ull;
 		}
 		return hash;
+	}
+
+	std::string SanitizeFileComponent(std::string a_value, const std::string& a_fallback)
+	{
+		for (char& ch : a_value) {
+			if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != ' ' && ch != '-' && ch != '_' && ch != '.') {
+				ch = '_';
+			}
+		}
+		if (a_value.empty()) {
+			a_value = a_fallback;
+		}
+		if (a_value.size() > 64) {
+			a_value.resize(64);
+		}
+		return a_value;
+	}
+
+	std::string MakeMarkerFileName(const std::string& a_normalizedPath)
+	{
+		const std::string stem = SanitizeFileComponent(std::filesystem::path(a_normalizedPath).stem().string(), "basecolor");
+		return std::format("{}_{:016X}.txt", stem, Fnv1a64(a_normalizedPath));
 	}
 
 	std::string WideToUtf8(const std::wstring& a_text)
@@ -696,13 +719,16 @@ void StockingMaterial::PostPostLoad()
 void StockingMaterial::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	previewActive = settings.previewMode;
 	if (!definitions.empty()) {
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+		RebuildDataTextures();
 	}
 }
 
 void StockingMaterial::SaveSettings(json& o_json)
 {
+	settings.previewMode = previewActive;
 	if (!definitions.empty()) {
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 	}
@@ -712,6 +738,7 @@ void StockingMaterial::SaveSettings(json& o_json)
 void StockingMaterial::RestoreDefaultSettings()
 {
 	settings = {};
+	previewActive = true;
 }
 
 void StockingMaterial::LoadDefinitions()
@@ -1064,6 +1091,7 @@ void StockingMaterial::SelectScanEntry(int a_index)
 	previewTargetTextures = std::move(targetTextures);
 	settings.selectedDefinition = chosen;
 	previewActive = true;
+	settings.previewMode = true;
 	targetStatus.clear();
 	logger::info("[StockingMaterial] preview target '{}': {} BaseColor path(s), definition '{}'",
 		previewTargetName, previewTargetTextures.size(), definitions[chosen].name);
@@ -1108,17 +1136,7 @@ bool StockingMaterial::ExportBaseColorMarkers(const std::string& a_label, const 
 			continue;
 		}
 
-		std::string stem = std::filesystem::path(normalized).stem().string();
-		for (char& ch : stem) {
-			if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != ' ' && ch != '-' && ch != '_' && ch != '.') {
-				ch = '_';
-			}
-		}
-		if (stem.empty()) {
-			stem = "basecolor";
-		}
-
-		const std::filesystem::path markerPath = folder / std::format("{}_{:016X}.txt", stem, Fnv1a64(normalized));
+		const std::filesystem::path markerPath = folder / MakeMarkerFileName(normalized);
 		std::ofstream out(markerPath, std::ios::binary | std::ios::trunc);
 		if (!out) {
 			logger::error("[StockingMaterial] marker write failed: {}", markerPath.string());
@@ -1135,6 +1153,103 @@ bool StockingMaterial::ExportBaseColorMarkers(const std::string& a_label, const 
 	a_outDirectory = folder.generic_string();
 	logger::info("[StockingMaterial] exported {} BaseColor marker(s) for '{}' to '{}'", a_outCount, a_label, a_outDirectory);
 	return a_outCount > 0;
+}
+
+bool StockingMaterial::ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outPath) const
+{
+	a_outPath.clear();
+
+	std::vector<std::string> baseColors;
+	std::unordered_set<std::string> seen;
+	for (const auto& texture : a_textures) {
+		const std::string normalized = NormalizeTexturePath(texture);
+		if (!normalized.empty() && seen.insert(normalized).second) {
+			baseColors.push_back(normalized);
+		}
+	}
+	if (baseColors.empty()) {
+		return false;
+	}
+	std::sort(baseColors.begin(), baseColors.end());
+
+	const std::string label = a_label.empty() ? a_definition.name : a_label;
+	std::string seed = label;
+	for (const auto& baseColor : baseColors) {
+		seed += "|" + baseColor;
+	}
+	const std::string id = std::format("{}_{:016X}", SanitizeFileComponent(label, "material"), Fnv1a64(seed));
+
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "Installed" / "Materials";
+	std::error_code ec;
+	std::filesystem::create_directories(folder, ec);
+	if (ec) {
+		logger::error("[StockingMaterial] material asset directory creation failed: {}", ec.message());
+		return false;
+	}
+
+	json preview;
+	preview["normalStrength"] = a_definition.normalStrength;
+	preview["knitStrength"] = a_definition.knitStrength;
+	preview["knitShading"] = a_definition.knitShading;
+	preview["knitScale"] = a_definition.knitScale;
+	preview["knitRotation"] = a_definition.knitRotation;
+	preview["knitCustomPath"] = a_definition.knitCustomPath;
+	preview["knitTargetStd"] = a_definition.knitTargetStd;
+	preview["knitFlipY"] = a_definition.knitFlipY;
+	preview["tintMode"] = a_definition.tintMode;
+	preview["tintOverride"] = a_definition.tintOverride;
+	preview["alphaDrivenTint"] = std::clamp(a_definition.alphaDrivenTint, 0.0f, 1.0f);
+	preview["tintHue"] = a_definition.tintHue;
+	preview["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
+	preview["tintColorValue"] = std::clamp(a_definition.tintColorValue, 0.0f, 1.0f);
+	preview["tintKeepShading"] = a_definition.tintKeepShading;
+	preview["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
+	preview["emission"] = a_definition.emission;
+	preview["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
+	preview["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
+
+	json runtime;
+	runtime["glossiness"] = a_definition.glossiness;
+	runtime["specularMult"] = a_definition.specularMult;
+	runtime["anisotropy"] = a_definition.anisotropy;
+	runtime["fineWeight"] = a_definition.fineWeight;
+	runtime["fiberRotation"] = a_definition.fiberRotation;
+	runtime["tintSpecularTint"] = a_definition.tintSpecularTint;
+	runtime["highlightHue"] = std::clamp(a_definition.highlightHue, 0.0f, 1.0f);
+	runtime["tintThickness"] = a_definition.tintThickness;
+
+	std::vector<std::string> markerFiles;
+	markerFiles.reserve(baseColors.size());
+	for (const auto& baseColor : baseColors) {
+		markerFiles.push_back(MakeMarkerFileName(baseColor));
+	}
+
+	json asset;
+	asset["formatVersion"] = 1;
+	asset["id"] = id;
+	asset["name"] = a_definition.name;
+	asset["label"] = label;
+	asset["sourceDefinition"] = std::filesystem::path(a_definition.sourceFile).filename().string();
+	asset["baseColors"] = baseColors;
+	asset["markers"] = markerFiles;
+	asset["preview"] = preview;
+	asset["runtime"] = runtime;
+
+	const std::filesystem::path assetPath = folder / (id + ".json");
+	std::ofstream out(assetPath, std::ios::binary | std::ios::trunc);
+	if (!out) {
+		logger::error("[StockingMaterial] material asset write failed: {}", assetPath.string());
+		return false;
+	}
+	out << asset.dump(2) << "\n";
+	if (!out) {
+		logger::error("[StockingMaterial] material asset write failed: {}", assetPath.string());
+		return false;
+	}
+
+	a_outPath = assetPath.generic_string();
+	logger::info("[StockingMaterial] exported material asset '{}' to '{}'", id, a_outPath);
+	return true;
 }
 
 bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) const
@@ -1275,9 +1390,13 @@ void StockingMaterial::DrawSettings()
 		}
 		std::string outDir;
 		std::size_t markerCount = 0;
-		const bool ok = ExportBaseColorMarkers(label, textures, outDir, markerCount);
-		exportStatus = ok ? std::format("Exported {} BaseColor marker(s) for '{}' to {}", markerCount, label, outDir) : "BaseColor marker export FAILED";
-		exportStatusOk = ok;
+		const bool markersOk = ExportBaseColorMarkers(label, textures, outDir, markerCount);
+		std::string assetPath;
+		const bool assetOk = markersOk && ExportMaterialAsset(def, label, textures, assetPath);
+		exportStatus = (markersOk && assetOk)
+		    ? std::format("Exported {} BaseColor marker(s) + material {} for '{}'", markerCount, std::filesystem::path(assetPath).filename().string(), label)
+		    : "BaseColor marker / material asset export FAILED";
+		exportStatusOk = markersOk && assetOk;
 	};
 	auto drawExportStatus = [&]() {
 		if (!exportStatus.empty()) {
@@ -1289,6 +1408,9 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ preview controls
 	{
 		Util::SectionCard card("##StockingPreview", ICON_TI_EYE, T("feature.stocking_material.preview", "Preview"));
+		ImGui::TextDisabled("%s", previewActive
+		    ? T("feature.stocking_material.mode_preview", "Mode: Preview (live, persistent) — bake + Runtime Shader")
+		    : T("feature.stocking_material.mode_runtime", "Mode: Replacement + Runtime — bake/texture preview off"));
 		if (previewActive) {
 			ImGui::Text("%s: %s", T("feature.stocking_material.preview_material", "Material"), def.name.c_str());
 			if (!previewTargetTextures.empty()) {
@@ -1296,7 +1418,7 @@ void StockingMaterial::DrawSettings()
 			} else {
 				ImGui::TextDisabled("%s", T("feature.stocking_material.preview_target_none", "Target: none (definition texture matching)"));
 			}
-			ImGui::TextDisabled("%s", T("feature.stocking_material.preview_active", "Preview active — live updates enabled."));
+			ImGui::TextDisabled("%s", T("feature.stocking_material.preview_active", "Preview active — live bake + Runtime Shader; leave active for persistent preview."));
 			ImGui::Separator();
 
 			const char* emissionLabel = T("feature.stocking_material.emission", "Emission");
@@ -1308,24 +1430,26 @@ void StockingMaterial::DrawSettings()
 		if (previewActive) {
 			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
 				previewActive = false;
+				settings.previewMode = false;
 			}
 		} else {
 			if (Util::Button(T("feature.stocking_material.start_preview", "Start Preview"))) {
 				previewActive = true;
+				settings.previewMode = true;
 			}
 		}
 		ImGui::SameLine();
 		if (Util::Button(T("feature.stocking_material.output_textures", "Output Textures"))) {
 			requestTextureExport();
 		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "Stop Preview disables the bake/texture preview effects and hides those sections; Runtime Shader stays active. Output Textures exports markers for the selected garment (or the current definition if no target is selected) to Data\\StockingMaterials\\Installed; texture baking is next."), false);
+		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview mode keeps the live bake + Runtime Shader active; leave it on for persistent preview (the mode is saved). Stop Preview switches to Replacement + Runtime mode: bake/texture preview off, Runtime Shader active. Output Textures exports BaseColor markers + a material parameter asset."), false);
 		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
 		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
 			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
 		}
 		Util::SettingHint(T("feature.stocking_material.hijack_test_hint", "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. Final interception will use installed BaseColor-path markers. Uncheck to restore the old material-conversion path."), false);
 		if (!previewActive) {
-			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Preview stopped — bake/texture preview is off; Runtime Shader stays active."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
+			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Replacement + Runtime mode — bake/texture preview off; Runtime Shader stays active."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}
 		drawExportStatus();
 	}
@@ -1486,14 +1610,15 @@ void StockingMaterial::DrawSettings()
 
 		columns.Next();
 
-		const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Tint");
+		const char* specularTintLabel = T("feature.stocking_material.tint_specular", "Highlight Strength");
 		Util::FitNextItemWithLabel(specularTintLabel);
 		ImGui::SliderFloat(specularTintLabel, &def.tintSpecularTint, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.tint_specular_hint", "How strongly the specular highlight is recoloured toward Highlight Hue; independent of the main fabric tint."), false);
 
 		const char* highlightHueLabel = T("feature.stocking_material.highlight_hue", "Highlight Hue");
 		Util::FitNextItemWithLabel(highlightHueLabel);
 		ImGui::SliderFloat(highlightHueLabel, &def.highlightHue, 0.0f, 1.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.highlight_hue_hint", "Separate HSB hue for the highlight tint: 0 = red, 1/3 = green, 2/3 = blue."), false);
+		Util::SettingHint(T("feature.stocking_material.highlight_hue_hint", "Highlight colour hue (HSB H), independent of the main tint: 0 = red, 1/3 = green, 2/3 = blue."), false);
 
 		const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
 		Util::FitNextItemWithLabel(thicknessLabel);

@@ -124,6 +124,7 @@ public:
 	struct Settings
 	{
 		int selectedDefinition = 0;
+		bool previewMode = true;  // true = live Preview (persistent), false = Replacement + Runtime
 	} settings;
 
 	// UI state
@@ -157,6 +158,7 @@ private:
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
 	bool ExportBaseColorMarkers(const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outDirectory, std::size_t& a_outCount) const;
+	bool ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, std::string& a_outPath) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
