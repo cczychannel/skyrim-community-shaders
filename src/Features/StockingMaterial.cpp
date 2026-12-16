@@ -23,6 +23,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #define I18N_KEY_PREFIX "feature.stocking_material."
@@ -75,6 +76,55 @@ namespace
 	{
 		const std::string stem = SanitizeFileComponent(std::filesystem::path(a_normalizedPath).stem().string(), "basecolor");
 		return std::format("{}_{:016X}.txt", stem, Fnv1a64(a_normalizedPath));
+	}
+
+	std::string TargetRootFromName(std::string a_name)
+	{
+		// Older target files did not store targetRoot. Their name is the scan subtree
+		// label; strip the display-only suffixes before using it as the fallback root.
+		for (const std::string_view suffix : { std::string_view(" (target)"), std::string_view(" (preview)") }) {
+			if (a_name.size() >= suffix.size() &&
+				a_name.compare(a_name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+				a_name.resize(a_name.size() - suffix.size());
+				break;
+			}
+		}
+		return a_name;
+	}
+
+	/** @brief Read-only: returns the direct child of the player 3D root that owns this geometry. */
+	std::string PlayerGarmentRoot(const RE::BSGeometry* a_geometry)
+	{
+		if (!a_geometry) {
+			return {};
+		}
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		const auto* playerRoot = player ? player->Get3D() : nullptr;
+		if (!playerRoot) {
+			return {};
+		}
+
+		const RE::NiAVObject* node = a_geometry;
+		for (int depth = 0; depth < 64 && node; ++depth) {
+			const RE::NiNode* parent = node->parent;
+			if (!parent) {
+				return {};
+			}
+			if (static_cast<const RE::NiAVObject*>(parent) == playerRoot) {
+				return node->name.c_str();
+			}
+			node = parent;
+		}
+		return {};
+	}
+
+	bool TargetRootMatches(const StockingDefinition& a_definition, const std::string& a_root)
+	{
+		if (a_root.empty()) {
+			return false;
+		}
+		const std::string effectiveRoot = a_definition.targetRoot.empty() ? TargetRootFromName(a_definition.name) : a_definition.targetRoot;
+		return !effectiveRoot.empty() && _stricmp(effectiveRoot.c_str(), a_root.c_str()) == 0;
 	}
 
 	void CopyDefinitionParameters(const StockingDefinition& a_source, StockingDefinition& a_target)
@@ -415,12 +465,12 @@ namespace
 			if (feature.shaderHijackTest.load(std::memory_order_relaxed)) {
 				auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
 				const bool alreadyStocking = IsStockingMaterial(a_property->material);
-				if (!alreadyStocking && !feature.IsShaderHijackMaterial(base)) {
+				if (!alreadyStocking && !feature.IsShaderHijackMaterial(base, a_geometry)) {
 					return renderPasses;
 				}
 				if (!alreadyStocking && feature.hijackLogged.insert(base).second) {
 					const bool isPbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(base);
-					const auto* def = feature.FindDefinition(base);
+					const auto* def = feature.FindDefinitionForGeometry(a_geometry, base);
 					logger::info("[StockingMaterial] hijack-test matched '{}': {} material (feature {}, diffuse '{}')",
 						def ? def->name : std::string("<unknown>"),
 						isPbr ? "PBR" : "native",
@@ -574,8 +624,8 @@ namespace
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
-					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base)) {
-						if (const auto* preset = feature.FindPresetForMaterial(base)) {
+					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
+						if (const auto* preset = feature.FindPresetForGeometry(a_pass->geometry, base)) {
 						if (preset->dataTexture) {
 							ID3D11ShaderResourceView* srv = preset->dataTexture->srv.get();
 							globals::d3d::context->PSSetShaderResources(104, 1, &srv);
@@ -599,7 +649,7 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSLightingShaderMaterialBase const* a_material)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (a_material && (IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material))) {
+			if (a_material && (IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material) || StockingMaterial::IsStockingRenderPassActive())) {
 				SetupStockingMaterialConstants(a_shader, a_material);
 				return;
 			}
@@ -622,7 +672,7 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 	if (property->material) {
 		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		auto& feature = globals::features::stockingMaterial;
-		if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base)) {
+		if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
 			g_stockingRenderPass = true;
 		}
 	}
@@ -916,6 +966,7 @@ void StockingMaterial::LoadDefinitions()
 			StockingDefinition def;
 			def.sourceFile = entry.path().string();
 			def.name = config.value("name", entry.path().stem().string());
+			def.targetRoot = config.value("targetRoot", TargetRootFromName(def.name));
 			def.textures = config.value("textures", std::vector<std::string>{});
 			def.presetId = config.value("preset", std::string{});
 			def.glossiness = config.value("glossiness", def.glossiness);
@@ -1145,6 +1196,7 @@ bool StockingMaterial::LoadExportDocument(const std::string& a_documentId)
 		for (const auto& e : root.value("equipment", json::array())) {
 			StockingDefinition item;
 			item.name = e.value("name", std::string{});
+			item.targetRoot = e.value("targetRoot", TargetRootFromName(item.name));
 			item.presetId = e.value("preset", std::string{});
 			const auto baseColors = e.value("baseColors", std::vector<std::string>{});
 			for (const auto& texture : baseColors) {
@@ -1320,7 +1372,60 @@ const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLi
 	return nullptr;
 }
 
-bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
+const StockingDefinition* StockingMaterial::FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	// The diffuse-texture lookup is the cheap admission test: it rejects almost all
+	// scene geometry without walking parent chains. It is not the final identity when
+	// the geometry has a player-3D garment subtree.
+	const auto* fallback = FindDefinition(a_material);
+	if (!fallback) {
+		return nullptr;
+	}
+
+	// The geometry's owning player-3D subtree is the stable equipment identity. This
+	// is a read-only parent walk: no pointers are stored on the model/material, and
+	// no stale pointer table is kept across equipment changes or reloads.
+	const std::string garmentRoot = PlayerGarmentRoot(a_geometry);
+	if (!garmentRoot.empty()) {
+		if (previewActive) {
+			for (const auto& definition : definitions) {
+				if (definition.provisional && TargetRootMatches(definition, garmentRoot)) {
+					return &definition;
+				}
+			}
+		}
+		if (exportedBindingsLoaded) {
+			for (const auto& equipment : exportedEquipment) {
+				if (TargetRootMatches(equipment, garmentRoot)) {
+					return &equipment;
+				}
+			}
+		}
+	}
+
+	// Compatibility fallback for non-player characters, legacy targets, or geometry
+	// that has not been assigned a target root yet.
+	return fallback;
+}
+
+const StockingDefinition* StockingMaterial::FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	if (const auto* def = FindDefinitionForGeometry(a_geometry, a_material)) {
+		if (!previewActive) {
+			return FindExportedPreset(def->presetId);
+		}
+		const bool isLivePreviewTarget = std::any_of(definitions.begin(), definitions.end(), [&](const StockingDefinition& live) {
+			return &live == def;
+		});
+		if (isLivePreviewTarget) {
+			return FindPreset(def->presetId);
+		}
+		return FindExportedPreset(def->presetId);
+	}
+	return nullptr;
+}
+
+bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry) const
 {
 	if (!shaderHijackTest.load(std::memory_order_relaxed) || !a_material) {
 		return false;
@@ -1337,7 +1442,7 @@ bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterial
 		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
 		return false;
 	}
-	return FindPresetForMaterial(a_material) != nullptr;
+	return (a_geometry ? FindPresetForGeometry(a_geometry, a_material) : FindPresetForMaterial(a_material)) != nullptr;
 }
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
@@ -1461,6 +1566,7 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	}
 	const std::string fileName = std::format("target_{}_{:016X}.json", SanitizeFileComponent(label, "target"), Fnv1a64(seed));
 	newDef.name = label + " (target)";
+	newDef.targetRoot = a_entry.name;
 	newDef.textures = std::move(textures);
 	newDef.sourceFile = (std::filesystem::path("Data") / "StockingMaterials" / fileName).generic_string();
 	if (!SaveDefinition(newDef)) {
@@ -1478,7 +1584,7 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	if (!definitions[index].knitCustomPath.empty()) {
 		LoadCustomKnit(definitions[index]);
 	}
-	logger::info("[StockingMaterial] created target preset '{}' at '{}'", definitions[index].name, definitions[index].sourceFile);
+	logger::info("[StockingMaterial] created target preset '{}' at '{}' (targetRoot '{}')", definitions[index].name, definitions[index].sourceFile, definitions[index].targetRoot);
 	return index;
 }
 
@@ -1540,6 +1646,7 @@ int StockingMaterial::CreateProvisionalTarget(const ScanEntry& a_entry, const st
 		label = "target";
 	}
 	newDef.name = label + " (preview)";
+	newDef.targetRoot = a_entry.name;
 	newDef.textures = std::move(textures);
 	newDef.provisional = true;
 	newDef.sourceFile.clear();
@@ -1615,7 +1722,7 @@ bool StockingMaterial::CommitProvisionalTarget(std::string& a_outPath)
 	InvalidatePlayerRenderPasses();
 	settings.selectedDefinition = provisionalIndex;
 	a_outPath = def.sourceFile;
-	logger::info("[StockingMaterial] added equipment '{}' bound to preset '{}' at '{}'", def.name, def.presetId, a_outPath);
+	logger::info("[StockingMaterial] added equipment '{}' bound to preset '{}' at '{}' (targetRoot '{}')", def.name, def.presetId, a_outPath, def.targetRoot);
 	return true;
 }
 
@@ -1748,6 +1855,9 @@ bool StockingMaterial::SaveExportDocument(const std::string& a_documentId, bool 
 		json item;
 		item["id"] = std::filesystem::path(equipment->sourceFile).stem().string();
 		item["name"] = equipment->name;
+		if (!equipment->targetRoot.empty()) {
+			item["targetRoot"] = equipment->targetRoot;
+		}
 		item["baseColors"] = baseColors;
 		item["preset"] = equipment->presetId;
 		root["equipment"].push_back(std::move(item));
@@ -1920,6 +2030,9 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 {
 	json config;
 	config["name"] = a_definition.name;
+	if (!a_definition.targetRoot.empty()) {
+		config["targetRoot"] = a_definition.targetRoot;
+	}
 	config["textures"] = a_definition.textures;
 	if (!a_definition.presetId.empty()) {
 		config["preset"] = a_definition.presetId;

@@ -13,14 +13,16 @@
 
 namespace RE
 {
+	class BSGeometry;
 	class BSRenderPass;
 }
 
 /**
  * @brief One fabric material definition, loaded from Data\StockingMaterials\*.json.
  *
- * A definition is matched to a mesh material by the diffuse texture path and carries the
- * appearance parameters that are uploaded as the material's data texture.
+ * Equipment definitions are matched by their player-3D garment subtree (targetRoot) when
+ * possible; the diffuse texture path remains a compatibility fallback. A definition carries
+ * the appearance parameters that are uploaded as the material's data texture.
  */
 struct StockingDefinition
 {
@@ -59,6 +61,7 @@ struct StockingDefinition
 
 	std::string sourceFile;  // JSON file this definition was loaded from
 	std::string presetId;    // equipment: bound preset id; preset: own stable id
+	std::string targetRoot;  // equipment: player-3D root-child node name; empty for presets/legacy fallback
 	bool provisional = false;  // transient scan-preview equipment (not persisted)
 	eastl::unique_ptr<Texture2D> knitCustom;
 	float knitPeriodTexels = 0.0f;
@@ -100,8 +103,12 @@ public:
 
 	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Resolves the definition by the geometry's player-3D garment subtree first, then by diffuse texture. */
+	const StockingDefinition* FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Returns the preset bound to the equipment matching this material. */
 	const StockingDefinition* FindPresetForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Returns the preset bound to the equipment owning this geometry. */
+	const StockingDefinition* FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Finds a preset by its stable id. */
 	const StockingDefinition* FindPreset(const std::string& a_id) const;
 	const StockingDefinition* FindExportedPreset(const std::string& a_id) const;
@@ -109,7 +116,7 @@ public:
 	void RefreshExportDocuments(bool a_reloadApplied = true);
 	bool LoadExportDocument(const std::string& a_documentId);
 	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
-	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
+	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry = nullptr) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
 	/** @brief Read-only: lists the currently equipped garment subtrees and their diffuse textures. */
