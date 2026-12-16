@@ -85,32 +85,6 @@ namespace
 		return a_name;
 	}
 
-	/** @brief Read-only: returns the direct child of the player 3D root that owns this geometry. */
-	std::string PlayerGarmentRoot(const RE::BSGeometry* a_geometry)
-	{
-		if (!a_geometry) {
-			return {};
-		}
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		const auto* playerRoot = player ? player->Get3D() : nullptr;
-		if (!playerRoot) {
-			return {};
-		}
-
-		const RE::NiAVObject* node = a_geometry;
-		for (int depth = 0; depth < 64 && node; ++depth) {
-			const RE::NiNode* parent = node->parent;
-			if (!parent) {
-				return {};
-			}
-			if (static_cast<const RE::NiAVObject*>(parent) == playerRoot) {
-				return node->name.c_str();
-			}
-			node = parent;
-		}
-		return {};
-	}
-
 	bool TargetRootMatches(const StockingDefinition& a_definition, const std::string& a_root)
 	{
 		if (a_root.empty()) {
@@ -125,6 +99,8 @@ namespace
 		std::uint32_t frame = UINT32_MAX;
 		std::uint64_t epoch = 0;
 		std::unordered_map<const RE::BSGeometry*, std::pair<const StockingDefinition*, const StockingDefinition*>> entries;
+		std::unordered_map<const RE::NiAVObject*, std::uint32_t> actorRoots;
+		bool actorRootsBuilt = false;
 	};
 
 	GeometryLookupCache& GetGeometryLookupCache()
@@ -906,6 +882,20 @@ void StockingMaterial::PostPostLoad()
 	logger::info("[StockingMaterial] hooks installed");
 }
 
+void StockingMaterial::Reset()
+{
+	if (!loaded) {
+		return;
+	}
+	// Capture the console's selected actor while it is live. If the game clears
+	// the selection when the console closes, Scan can still use this last valid
+	// actor reference until another actor is selected.
+	const auto selectedRef = RE::Console::GetSelectedRef();
+	if (const auto* actor = selectedRef ? selectedRef->As<RE::Actor>() : nullptr) {
+		capturedConsoleActorFormID.store(actor->GetFormID(), std::memory_order_relaxed);
+	}
+}
+
 void StockingMaterial::LoadSettings(json& o_json)
 {
 	settings = o_json;
@@ -975,6 +965,11 @@ void StockingMaterial::LoadDefinitions()
 			def.sourceFile = entry.path().string();
 			def.name = config.value("name", entry.path().stem().string());
 			def.targetRoot = config.value("targetRoot", TargetRootFromName(def.name));
+			def.targetActorFormID = config.value("targetActorFormID", kStockingPlayerRefFormID);
+			if (def.targetActorFormID == 0) {
+				def.targetActorFormID = kStockingPlayerRefFormID;
+			}
+			def.targetActorName = config.value("targetActorName", std::string{});
 			def.textures = config.value("textures", std::vector<std::string>{});
 			def.presetId = config.value("preset", std::string{});
 			def.glossiness = config.value("glossiness", def.glossiness);
@@ -1157,8 +1152,7 @@ bool StockingMaterial::ReloadDefinitions()
 		}
 	}
 	RebuildDataTextures();
-	InvalidateGeometryLookupCache();
-	InvalidateAllRenderPassesImpl();
+	InvalidateBindingRenderPasses();
 	return loadedDefinitions;
 }
 
@@ -1176,13 +1170,14 @@ const StockingDefinition* StockingMaterial::FindActiveDefinitionByMaterial(const
 	}
 	const std::string normalized = NormalizeTexturePath(name);
 	const auto it = byTexture.find(normalized);
-	if (it != byTexture.end() && !definitions[it->second].provisional) {
+	if (it != byTexture.end() && !definitions[it->second].provisional &&
+		definitions[it->second].targetActorFormID == kStockingPlayerRefFormID) {
 		return &definitions[it->second];
 	}
 	// A provisional scan-preview target can shadow an active item in byTexture
-	// when they share a texture. Always fall back to the live active list.
+	// when they share a texture. Always fall back to the live player-scoped active list.
 	for (const auto& definition : definitions) {
-		if (definition.provisional) {
+		if (definition.provisional || definition.targetActorFormID != kStockingPlayerRefFormID) {
 			continue;
 		}
 		if (std::any_of(definition.textures.begin(), definition.textures.end(), [&](const std::string& texture) {
@@ -1209,7 +1204,8 @@ const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingS
 	const std::string normalized = NormalizeTexturePath(name);
 	// The currently selected scan target has priority over active equipment.
 	const auto live = byTexture.find(normalized);
-	if (live != byTexture.end() && definitions[live->second].provisional) {
+	if (live != byTexture.end() && definitions[live->second].provisional &&
+		definitions[live->second].targetActorFormID == kStockingPlayerRefFormID) {
 		return &definitions[live->second];
 	}
 	return FindActiveDefinitionByMaterial(a_material);
@@ -1239,6 +1235,18 @@ const StockingDefinition* StockingMaterial::FindPresetForMaterial(const RE::BSLi
 	return nullptr;
 }
 
+bool StockingMaterial::MaterialMatchesAnyStockingTexture(const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	if (!a_material || !a_material->diffuseTexture) {
+		return false;
+	}
+	const char* name = a_material->diffuseTexture->name.c_str();
+	if (!name || !*name) {
+		return false;
+	}
+	return byTexture.find(NormalizeTexturePath(name)) != byTexture.end();
+}
+
 std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial::ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
 	if (!settings.enabled) {
@@ -1251,6 +1259,8 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 		const std::uint64_t epoch = geometryLookupEpoch.load(std::memory_order_relaxed);
 		if (cache.frame != frame || cache.epoch != epoch) {
 			cache.entries.clear();
+			cache.actorRoots.clear();
+			cache.actorRootsBuilt = false;
 			cache.frame = frame;
 			cache.epoch = epoch;
 		}
@@ -1261,26 +1271,67 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 
 	// The diffuse-texture lookup is the cheap admission test: it rejects almost all
 	// scene geometry without walking parent chains. It is not the final identity when
-	// the geometry has a player-3D garment subtree.
-	const auto* fallback = FindDefinition(a_material);
-	if (!fallback) {
+	// the geometry has an actor-owned garment subtree.
+	if (!MaterialMatchesAnyStockingTexture(a_material)) {
 		return { nullptr, nullptr };
 	}
 
-	// The geometry's owning player-3D subtree is the stable equipment identity. This
-	// is a read-only parent walk.
-	const std::string garmentRoot = PlayerGarmentRoot(a_geometry);
+	std::uint32_t ownerFormID = 0;
+	std::string garmentRoot;
+	bool owned = false;
+	if (a_geometry) {
+		if (!cache.actorRootsBuilt) {
+			cache.actorRootsBuilt = true;
+			cache.actorRoots.clear();
+			std::unordered_set<std::uint32_t> seen;
+			auto addActorRoot = [&](std::uint32_t a_formID) {
+				if (a_formID == 0 || !seen.insert(a_formID).second) {
+					return;
+				}
+				RE::Actor* actor = a_formID == kStockingPlayerRefFormID
+				    ? RE::PlayerCharacter::GetSingleton()
+				    : RE::TESForm::LookupByID<RE::Actor>(a_formID);
+				if (actor) {
+					if (const auto* actorRoot = actor->Get3D()) {
+						cache.actorRoots.try_emplace(actorRoot, a_formID);
+					}
+				}
+			};
+			addActorRoot(kStockingPlayerRefFormID);
+			for (const auto& definition : definitions) {
+				addActorRoot(definition.targetActorFormID);
+			}
+		}
+
+		// The geometry's owning actor subtree is the stable equipment identity. This
+		// is a read-only parent walk; no pointers are stored on the model/material.
+		const RE::NiAVObject* node = a_geometry;
+		for (int depth = 0; depth < 64 && node; ++depth) {
+			const RE::NiNode* parent = node->parent;
+			if (!parent) {
+				break;
+			}
+			if (const auto it = cache.actorRoots.find(parent); it != cache.actorRoots.end()) {
+				ownerFormID = it->second;
+				garmentRoot = node->name.c_str();
+				owned = true;
+				break;
+			}
+			node = parent;
+		}
+	}
+
 	const StockingDefinition* resolved = nullptr;
-	if (!garmentRoot.empty()) {
+	if (owned) {
 		for (const auto& definition : definitions) {
-			if (definition.provisional && TargetRootMatches(definition, garmentRoot)) {
+			if (definition.provisional && definition.targetActorFormID == ownerFormID && TargetRootMatches(definition, garmentRoot)) {
 				resolved = &definition;
 				break;
 			}
 		}
 		if (!resolved) {
 			for (const auto& equipment : definitions) {
-				if (!equipment.provisional && TargetRootMatches(equipment, garmentRoot)) {
+				if (!equipment.provisional && equipment.targetActorFormID == ownerFormID && TargetRootMatches(equipment, garmentRoot)) {
 					resolved = &equipment;
 					break;
 				}
@@ -1288,9 +1339,8 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 		}
 	}
 
-	// Compatibility fallback for non-player characters, legacy targets, or geometry
-	// that has not been assigned a target root yet. Never let a scan-preview target
-	// leak onto geometry outside its own target root.
+	// Compatibility fallback for legacy player targets or geometry that has not been
+	// assigned a target root yet. NPC-targeted definitions only bind to their actor.
 	if (!resolved) {
 		resolved = FindActiveDefinitionByMaterial(a_material);
 	}
@@ -1378,8 +1428,30 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 	return converted;
 }
 
-void StockingMaterial::ScanEquippedGarments()
+void StockingMaterial::ScanConsoleSelectedActor()
 {
+	const auto selectedRef = RE::Console::GetSelectedRef();
+	auto* actor = selectedRef ? selectedRef->As<RE::Actor>() : nullptr;
+	if (!actor && !selectedRef) {
+		const auto capturedFormID = capturedConsoleActorFormID.load(std::memory_order_relaxed);
+		if (capturedFormID != 0) {
+			actor = RE::TESForm::LookupByID<RE::Actor>(capturedFormID);
+		}
+	}
+	if (!actor) {
+		scanStatus = T("feature.stocking_material.scan_no_actor", "No actor is selected in the console.");
+		logger::warn("[StockingMaterial] scan: no console-selected actor");
+		return;
+	}
+
+	auto* root = actor->Get3D();
+	auto* rootNode = root ? root->AsNode() : nullptr;
+	if (!rootNode) {
+		scanStatus = T("feature.stocking_material.scan_actor_no_3d", "The console-selected actor has no loaded 3D.");
+		logger::warn("[StockingMaterial] scan: selected actor '{}' ({:08X}) has no 3D", actor->GetName(), actor->GetFormID());
+		return;
+	}
+
 	RemoveProvisionalTarget();
 	previewTargetName.clear();
 	previewTargetTextures.clear();
@@ -1387,15 +1459,9 @@ void StockingMaterial::ScanEquippedGarments()
 	scanStatus.clear();
 	targetStatus.clear();
 	selectedScanIndex = -1;
-
-	auto* player = RE::PlayerCharacter::GetSingleton();
-	auto* root = player ? player->Get3D() : nullptr;
-	auto* rootNode = root ? root->AsNode() : nullptr;
-	if (!rootNode) {
-		scanStatus = "no player 3D";
-		logger::warn("[StockingMaterial] scan: player 3D missing");
-		return;
-	}
+	scanActorFormID = actor->GetFormID();
+	scanActorName = actor->GetName();
+	scanActorValid = true;
 
 	for (const auto& childPtr : rootNode->GetChildren()) {
 		auto* child = childPtr.get();
@@ -1412,6 +1478,7 @@ void StockingMaterial::ScanEquippedGarments()
 		scanEntries.push_back(std::move(entry));
 	}
 
+	logger::info("[StockingMaterial] scan target actor '{}' ({:08X})", scanActorName, scanActorFormID);
 	logger::info("[StockingMaterial] scan: {} garment subtree(s)", scanEntries.size());
 	for (std::size_t i = 0; i < scanEntries.size(); ++i) {
 		const auto& entry = scanEntries[i];
@@ -1460,6 +1527,8 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	const std::string fileName = std::format("target_{}_{:016X}.json", SanitizeFileComponent(label, "target"), Fnv1a64(seed));
 	newDef.name = label + " (target)";
 	newDef.targetRoot = a_entry.name;
+	newDef.targetActorFormID = scanActorFormID;
+	newDef.targetActorName = scanActorFormID == kStockingPlayerRefFormID ? std::string{} : scanActorName;
 	newDef.textures = std::move(textures);
 	newDef.sourceFile = (std::filesystem::path("Data") / "StockingMaterials" / fileName).generic_string();
 	if (!SaveDefinition(newDef)) {
@@ -1481,10 +1550,10 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	return index;
 }
 
-void StockingMaterial::InvalidatePlayerRenderPasses()
+void StockingMaterial::InvalidateBindingRenderPasses()
 {
 	InvalidateGeometryLookupCache();
-	InvalidatePlayerRenderPassesImpl();
+	InvalidateAllRenderPassesImpl();
 }
 
 void StockingMaterial::InvalidateGeometryLookupCache()
@@ -1546,6 +1615,8 @@ int StockingMaterial::CreateProvisionalTarget(const ScanEntry& a_entry, const st
 	}
 	newDef.name = label + " (preview)";
 	newDef.targetRoot = a_entry.name;
+	newDef.targetActorFormID = scanActorFormID;
+	newDef.targetActorName = scanActorFormID == kStockingPlayerRefFormID ? std::string{} : scanActorName;
 	newDef.textures = std::move(textures);
 	newDef.provisional = true;
 	newDef.sourceFile.clear();
@@ -1554,7 +1625,7 @@ int StockingMaterial::CreateProvisionalTarget(const ScanEntry& a_entry, const st
 	definitions.push_back(std::move(newDef));
 	loadedDefinitions = true;
 	RebuildTextureIndex();
-	InvalidatePlayerRenderPasses();
+	InvalidateBindingRenderPasses();
 	logger::info("[StockingMaterial] preview candidate '{}' uses preset '{}'", label, definitions[index].presetId);
 	return index;
 }
@@ -1574,7 +1645,7 @@ void StockingMaterial::RemoveProvisionalTarget()
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, std::max(0, static_cast<int>(definitions.size()) - 1));
 		loadedDefinitions = !definitions.empty();
 		RebuildTextureIndex();
-		InvalidatePlayerRenderPasses();
+		InvalidateBindingRenderPasses();
 	}
 }
 
@@ -1618,10 +1689,10 @@ bool StockingMaterial::CommitProvisionalTarget(std::string& a_outPath)
 	}
 	loadedDefinitions = !definitions.empty();
 	RebuildTextureIndex();
-	InvalidatePlayerRenderPasses();
+	InvalidateBindingRenderPasses();
 	settings.selectedDefinition = provisionalIndex;
 	a_outPath = def.sourceFile;
-	logger::info("[StockingMaterial] added equipment '{}' bound to preset '{}' at '{}' (targetRoot '{}')", def.name, def.presetId, a_outPath, def.targetRoot);
+	logger::info("[StockingMaterial] added equipment '{}' for actor {:08X} bound to preset '{}' at '{}' (targetRoot '{}')", def.name, def.targetActorFormID, def.presetId, a_outPath, def.targetRoot);
 	return true;
 }
 
@@ -1685,6 +1756,10 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["name"] = a_definition.name;
 	if (!a_definition.targetRoot.empty()) {
 		config["targetRoot"] = a_definition.targetRoot;
+		config["targetActorFormID"] = a_definition.targetActorFormID;
+		if (!a_definition.targetActorName.empty()) {
+			config["targetActorName"] = a_definition.targetActorName;
+		}
 	}
 	config["textures"] = a_definition.textures;
 	if (!a_definition.presetId.empty()) {
@@ -1744,8 +1819,7 @@ void StockingMaterial::DrawSettings()
 	{
 		Util::SectionCard card("##StockingGlobalSwitch", ICON_TI_POWER, T("feature.stocking_material.global_switch", "Global Switch"));
 		if (ImGui::Checkbox(T("feature.stocking_material.enable", "Enable Stocking Material"), &settings.enabled)) {
-			InvalidateGeometryLookupCache();
-			InvalidateAllRenderPassesImpl();
+			InvalidateBindingRenderPasses();
 		}
 		Util::SettingHint(T("feature.stocking_material.enable_hint", "Off completely stops all Stocking rendering. Active Equipment, presets and scan data are kept."), false);
 	}
@@ -1876,12 +1950,22 @@ void StockingMaterial::DrawSettings()
 		logger::info("[StockingMaterial] deleted preset '{}'", removedName);
 	};
 
+	auto actorLabel = [&](std::uint32_t a_formID, const std::string& a_name) -> std::string {
+		std::string label;
+		if (a_formID == kStockingPlayerRefFormID) {
+			label = T("feature.stocking_material.actor_player", "Player");
+		} else {
+			label = a_name.empty() ? T("feature.stocking_material.actor_npc", "NPC") : a_name;
+		}
+		return std::format("{} ({:08X})", label, a_formID);
+	};
+
 	// ------------------------------------------------------------------ target garment
 	{
 		Util::SectionCard card("##StockingTargetGarment", ICON_TI_CROSSHAIR, T("feature.stocking_material.target_garment", "Scan Equipped Garments"));
 		ImGui::PushID("StockingTargetGarment");
 		if (Util::Button(T("feature.stocking_material.scan_garments", "Scan equipped garments"))) {
-			ScanEquippedGarments();
+			ScanConsoleSelectedActor();
 		}
 		ImGui::SameLine();
 		if (Util::Button(scanListCollapsed ? T("feature.stocking_material.expand_scan_list", "Expand list") : T("feature.stocking_material.collapse_scan_list", "Collapse list"))) {
@@ -1891,9 +1975,14 @@ void StockingMaterial::DrawSettings()
 			ImGui::SameLine();
 			ImGui::TextDisabled("%s", scanStatus.c_str());
 		}
+		if (scanActorValid) {
+			ImGui::TextDisabled("%s: %s", T("feature.stocking_material.scan_target_actor", "Scan target"), actorLabel(scanActorFormID, scanActorName).c_str());
+		} else {
+			Util::SettingHint(T("feature.stocking_material.scan_target_actor_hint", "In the console, click the actor you want to scan, then press Scan equipped garments."), false);
+		}
 		if (!scanListCollapsed) {
 		if (scanEntries.empty()) {
-			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
+			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan the console-selected actor, then select one garment to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
 		} else {
 			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it."), false);
 			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
@@ -1949,7 +2038,7 @@ void StockingMaterial::DrawSettings()
 		ReloadDefinitions();
 		presetStatus.clear();
 	}
-	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each row resolves its player-3D targetRoot with a BaseColor fallback and uses its selected preset."), false);
+	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each row binds its target actor's 3D targetRoot with a player-scope BaseColor fallback and uses its selected preset."), false);
 
 	if (definitions.empty()) {
 		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded. Scan equipped garments and add one below."));
@@ -1963,7 +2052,8 @@ void StockingMaterial::DrawSettings()
 		ImGui::PushID(i);
 		const float available = ImGui::GetContentRegionAvail().x;
 		const float nameWidth = std::max(120.0f, available - 250.0f);
-		if (ImGui::Selectable(definitions[i].name.c_str(), settings.selectedDefinition == i, 0, ImVec2(nameWidth, ImGui::GetFrameHeight()))) {
+		const std::string rowLabel = std::format("{}  [{}]", definitions[i].name, actorLabel(definitions[i].targetActorFormID, definitions[i].targetActorName));
+		if (ImGui::Selectable(rowLabel.c_str(), settings.selectedDefinition == i, 0, ImVec2(nameWidth, ImGui::GetFrameHeight()))) {
 			settings.selectedDefinition = i;
 		}
 		ImGui::SameLine();
@@ -2005,7 +2095,7 @@ void StockingMaterial::DrawSettings()
 		if (!definitions.empty()) {
 			settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 		}
-		InvalidatePlayerRenderPasses();
+		InvalidateBindingRenderPasses();
 	}
 	if (definitions.empty()) {
 		settings.selectedDefinition = 0;
@@ -2229,7 +2319,7 @@ void StockingMaterial::DrawDebugSection()
 		return;
 	}
 	if (Util::Button(T(TKEY("scan"), "Scan equipped garments"))) {
-		ScanEquippedGarments();
+		ScanConsoleSelectedActor();
 	}
 	if (!scanStatus.empty()) {
 		ImGui::SameLine();

@@ -19,12 +19,15 @@ namespace RE
 	class BSRenderPass;
 }
 
+inline constexpr std::uint32_t kStockingPlayerRefFormID = 0x00000014;
+
 /**
  * @brief One fabric material definition, loaded from Data\StockingMaterials\*.json.
  *
- * Equipment definitions are matched by their player-3D garment subtree (targetRoot) when
- * possible; the diffuse texture path remains a compatibility fallback. A definition carries
- * the appearance parameters that are uploaded as the material's data texture.
+ * Equipment definitions are matched by their target actor and that actor's garment subtree
+ * (targetRoot) when possible; the diffuse texture path remains a compatibility fallback.
+ * A definition carries the appearance parameters that are uploaded as the material's data
+ * texture.
  */
 struct StockingDefinition
 {
@@ -63,7 +66,9 @@ struct StockingDefinition
 
 	std::string sourceFile;  // JSON file this definition was loaded from
 	std::string presetId;    // equipment: bound preset id; preset: own stable id
-	std::string targetRoot;  // equipment: player-3D root-child node name; empty for presets/legacy fallback
+	std::uint32_t targetActorFormID = kStockingPlayerRefFormID;  // equipment target actor reference; player by default
+	std::string targetActorName;  // optional display name for an NPC target
+	std::string targetRoot;  // equipment: actor-3D root-child node name; empty for presets/legacy fallback
 	bool provisional = false;  // transient scan-preview equipment (not persisted)
 	eastl::unique_ptr<Texture2D> knitCustom;
 	float knitPeriodTexels = 0.0f;
@@ -96,6 +101,7 @@ public:
 
 	void SetupResources() override;
 	void PostPostLoad() override;
+	void Reset() override;
 	void DrawSettings() override;
 	void LoadSettings(json& o_json) override;
 	void SaveSettings(json& o_json) override;
@@ -103,11 +109,11 @@ public:
 	bool HasDebugSection() const override { return true; }
 	void DrawDebugSection() override;
 
-	/** @brief Finds the definition matching the material's diffuse texture, or nullptr. */
+	/** @brief Finds the player-targeted definition matching the material's diffuse texture, or nullptr. */
 	const StockingDefinition* FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const;
-	/** @brief Finds a live Active Equipment definition (never a provisional scan target) by diffuse texture. */
+	/** @brief Finds a live player-targeted Active Equipment definition (never provisional) by diffuse texture. */
 	const StockingDefinition* FindActiveDefinitionByMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
-	/** @brief Resolves the definition by the geometry's player-3D garment subtree first, then by diffuse texture. */
+	/** @brief Resolves by owning actor + garment subtree first, then by player-scope diffuse fallback. */
 	const StockingDefinition* FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Returns the preset bound to the equipment matching this material. */
 	const StockingDefinition* FindPresetForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
@@ -119,8 +125,8 @@ public:
 	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry = nullptr) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
-	/** @brief Read-only: lists the currently equipped garment subtrees and their diffuse textures. */
-	void ScanEquippedGarments();
+	/** @brief Read-only: lists the console-selected actor's equipped garment subtrees and diffuse textures. */
+	void ScanConsoleSelectedActor();
 	/** @brief Reloads definitions from Data\\StockingMaterials and rebuilds their data textures. */
 	bool ReloadDefinitions();
 	/** @brief Per-draw (render thread) state: whether the current render pass uses the stocking material. */
@@ -158,6 +164,10 @@ public:
 	std::string previewTargetName;
 	std::unordered_set<std::string> previewTargetTextures;
 	std::string targetStatus;
+	std::uint32_t scanActorFormID = kStockingPlayerRefFormID;
+	std::string scanActorName;
+	bool scanActorValid = false;
+	std::atomic<std::uint32_t> capturedConsoleActorFormID{ 0 };
 
 	struct ScanEntry
 	{
@@ -176,13 +186,14 @@ private:
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
+	bool MaterialMatchesAnyStockingTexture(const RE::BSLightingShaderMaterialBase* a_material) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
 	int CreateProvisionalTarget(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
 	bool CommitProvisionalTarget(std::string& a_outPath);
 	void RemoveProvisionalTarget();
 	void RebuildTextureIndex();
-	void InvalidatePlayerRenderPasses();
+	void InvalidateBindingRenderPasses();
 	void InvalidateGeometryLookupCache();
 	std::pair<const StockingDefinition*, const StockingDefinition*> ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	int CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
