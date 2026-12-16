@@ -75,6 +75,37 @@ namespace
 		return std::format("{}_{:016X}.txt", stem, Fnv1a64(a_normalizedPath));
 	}
 
+	void CopyDefinitionParameters(const StockingDefinition& a_source, StockingDefinition& a_target)
+	{
+		a_target.glossiness = a_source.glossiness;
+		a_target.specularMult = a_source.specularMult;
+		a_target.anisotropy = a_source.anisotropy;
+		a_target.fineWeight = a_source.fineWeight;
+		a_target.normalStrength = a_source.normalStrength;
+		a_target.fiberRotation = a_source.fiberRotation;
+		a_target.knitStrength = a_source.knitStrength;
+		a_target.knitShading = a_source.knitShading;
+		a_target.tintHue = a_source.tintHue;
+		a_target.highlightHue = a_source.highlightHue;
+		a_target.tintSaturation = a_source.tintSaturation;
+		a_target.tintOverride = a_source.tintOverride;
+		a_target.tintColorValue = a_source.tintColorValue;
+		a_target.alphaDrivenTint = a_source.alphaDrivenTint;
+		a_target.tintMode = a_source.tintMode;
+		a_target.tintKeepShading = a_source.tintKeepShading;
+		a_target.tintSpecularTint = a_source.tintSpecularTint;
+		a_target.tintThickness = a_source.tintThickness;
+		a_target.emission = a_source.emission;
+		a_target.transparency = a_source.transparency;
+		a_target.overallOpacity = a_source.overallOpacity;
+		a_target.aoStrength = a_source.aoStrength;
+		a_target.knitScale = a_source.knitScale;
+		a_target.knitRotation = a_source.knitRotation;
+		a_target.knitCustomPath = a_source.knitCustomPath;
+		a_target.knitTargetStd = a_source.knitTargetStd;
+		a_target.knitFlipY = a_source.knitFlipY;
+	}
+
 	std::string WideToUtf8(const std::wstring& a_text)
 	{
 		if (a_text.empty()) {
@@ -1019,6 +1050,62 @@ void StockingMaterial::ScanEquippedGarments()
 	scanStatus = std::format("{} garment(s) scanned", scanEntries.size());
 }
 
+int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures)
+{
+	if (a_textures.empty()) {
+		return -1;
+	}
+
+	std::vector<std::string> textures(a_textures.begin(), a_textures.end());
+	std::sort(textures.begin(), textures.end());
+
+	StockingDefinition newDef;
+	if (!definitions.empty()) {
+		const int current = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
+		CopyDefinitionParameters(definitions[current], newDef);
+	}
+
+	std::string label = a_entry.name;
+	const auto firstNonSpace = label.find_first_not_of(" \t\r\n");
+	const auto lastNonSpace = label.find_last_not_of(" \t\r\n");
+	label = firstNonSpace == std::string::npos ? std::string{} : label.substr(firstNonSpace, lastNonSpace - firstNonSpace + 1);
+	if (label.empty() || label.front() == '(') {
+		const std::string pathStem = std::filesystem::path(GetScanEntryDisplayPath(a_entry)).stem().string();
+		if (!pathStem.empty()) {
+			label = pathStem;
+		}
+	}
+	if (label.empty()) {
+		label = "target";
+	}
+
+	std::string seed = label;
+	for (const auto& texture : textures) {
+		seed += "|" + texture;
+	}
+	const std::string fileName = std::format("target_{}_{:016X}.json", SanitizeFileComponent(label, "target"), Fnv1a64(seed));
+	newDef.name = label + " (target)";
+	newDef.textures = std::move(textures);
+	newDef.sourceFile = (std::filesystem::path("Data") / "StockingMaterials" / fileName).generic_string();
+	if (!SaveDefinition(newDef)) {
+		logger::warn("[StockingMaterial] target preset save failed: {}", newDef.sourceFile);
+	}
+
+	const int index = static_cast<int>(definitions.size());
+	definitions.push_back(std::move(newDef));
+	for (const auto& texture : a_textures) {
+		byTexture.try_emplace(texture, index);
+	}
+	loadedDefinitions = true;
+	definitions[index].dataTexture = CreateDataTexture(definitions[index]);
+	definitions[index].dataSnapshot = MakeStockingParams(definitions[index], previewActive);
+	if (!definitions[index].knitCustomPath.empty()) {
+		LoadCustomKnit(definitions[index]);
+	}
+	logger::info("[StockingMaterial] created target preset '{}' at '{}'", definitions[index].name, definitions[index].sourceFile);
+	return index;
+}
+
 void StockingMaterial::SelectScanEntry(int a_index)
 {
 	if (a_index < 0 || a_index >= static_cast<int>(scanEntries.size())) {
@@ -1061,25 +1148,32 @@ void StockingMaterial::SelectScanEntry(int a_index)
 			}
 		}
 	}
-	if (chosen < 0) {
-		targetStatus = T("feature.stocking_material.target_needs_definition", "No loaded definition includes this garment's BaseColor. Add its texture paths to a definition, then scan and select it again.");
-		logger::warn("[StockingMaterial] target '{}' has no BaseColor in any loaded definition", entry.name);
-		return;
-	}
-
 	std::unordered_set<std::string> targetTextures;
-	std::unordered_set<std::string> definitionTextures;
-	for (const auto& texture : definitions[chosen].textures) {
-		definitionTextures.insert(NormalizeTexturePath(texture));
-	}
-	for (const auto& texture : entryTextures) {
-		if (definitionTextures.find(texture) != definitionTextures.end()) {
-			targetTextures.insert(texture);
+	if (chosen < 0) {
+		// Any scanned target is selectable. If no loaded definition owns its BaseColor,
+		// create a new target preset by copying the current definition's parameters.
+		previewActive = true;
+		settings.previewMode = true;
+		chosen = CreateTargetDefinition(entry, entryTextures);
+		if (chosen < 0) {
+			targetStatus = T("feature.stocking_material.target_preset_failed", "Could not create a target preset for this garment.");
+			return;
 		}
-	}
-	if (targetTextures.empty()) {
-		targetStatus = T("feature.stocking_material.target_needs_definition", "No loaded definition includes this garment's BaseColor. Add its texture paths to a definition, then scan and select it again.");
-		return;
+		targetTextures = entryTextures;
+	} else {
+		std::unordered_set<std::string> definitionTextures;
+		for (const auto& texture : definitions[chosen].textures) {
+			definitionTextures.insert(NormalizeTexturePath(texture));
+		}
+		for (const auto& texture : entryTextures) {
+			if (definitionTextures.find(texture) != definitionTextures.end()) {
+				targetTextures.insert(texture);
+			}
+		}
+		if (targetTextures.empty()) {
+			targetStatus = T("feature.stocking_material.target_preset_failed", "Could not create a target preset for this garment.");
+			return;
+		}
 	}
 
 	selectedScanIndex = a_index;
@@ -1341,7 +1435,7 @@ void StockingMaterial::DrawSettings()
 		if (scanEntries.empty()) {
 			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan equipped garments, then select one to start previewing it with the current definition's sliders."), false);
 		} else {
-			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Selecting an equipped garment switches to the definition containing its BaseColor and becomes the edit/export target. Each definition is its own preset; other equipped outfits keep their own definitions and parameters."), false);
+			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Selecting any equipped garment makes it the edit/export target. When no definition contains its BaseColor, a new target preset is created from the current parameters. Each definition is its own preset; other equipped outfits keep their own definitions."), false);
 			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
 				const auto& entry = scanEntries[i];
 				ImGui::PushID(i);

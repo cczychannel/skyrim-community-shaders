@@ -162,6 +162,7 @@ private:
 	bool ExportMaterialAsset(const StockingDefinition& a_definition, const std::string& a_label, const std::vector<std::string>& a_textures, bool a_texturesExported, std::string& a_outPath) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
+	int CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
 	void RefreshCustomNormals();
 };
