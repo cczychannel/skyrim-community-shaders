@@ -2942,9 +2942,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	color.xyz += indirectLobeWeights.diffuse * directionalAmbientColor;
 	color.xyz += transmissionColor;
-#	if defined(CS_STOCKING_MATERIAL)
-	color.xyz += Stocking::Emission(material);
-#	endif
 
 #	if defined(TRUE_PBR)
 	float3 transmittedAmbientColor = 0.0f;

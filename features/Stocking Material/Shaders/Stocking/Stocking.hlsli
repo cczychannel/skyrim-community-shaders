@@ -16,7 +16,7 @@
 //   texel 1: normal strength, fibre rotation (deg), knit strength, unused (thread shading removed)
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, alpha-driven tint
 //   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
-//   texel 4: AO strength, tint colour brightness (HSB value), emission strength, transparency
+//   texel 4: AO strength, tint colour brightness (HSB value), unused, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
 //   texel 6: highlight hue (0..1 turns), bake-preview enabled (1/0), reserved, reserved
 // t104/t107 are unused by other lighting-shader features (t124 is used by LandscapeSeams
@@ -236,14 +236,6 @@ namespace Stocking
 		}
 	}
 
-	/** @brief Self-illumination (the emission slider) of the tinted fabric colour. */
-	float3 Emission(MaterialProperties a_material)
-	{
-		if (BakePreviewEnabled() <= 0.5) {
-			return float3(0.0, 0.0, 0.0);
-		}
-		return a_material.BaseColor * max(Param(4).z, 0.0);
-	}
 
 	/** @brief Baked weave AO mask, sampled with the same tiling/rotation as the weave normal. */
 	float SampleWeaveAo(float2 a_uv)

@@ -97,7 +97,6 @@ namespace
 		a_target.tintKeepShading = a_source.tintKeepShading;
 		a_target.tintSpecularTint = a_source.tintSpecularTint;
 		a_target.tintThickness = a_source.tintThickness;
-		a_target.emission = a_source.emission;
 		a_target.transparency = a_source.transparency;
 		a_target.overallOpacity = a_source.overallOpacity;
 		a_target.aoStrength = a_source.aoStrength;
@@ -145,7 +144,6 @@ namespace
 		def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 		def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 		def.tintThickness = config.value("tintThickness", def.tintThickness);
-		def.emission = std::max(config.value("emission", def.emission), 0.0f);
 		def.transparency = std::clamp(config.value("transparency", def.transparency), 0.0f, 1.0f);
 		def.overallOpacity = std::clamp(config.value("overallOpacity", def.overallOpacity), 0.0f, 1.0f);
 	}
@@ -467,7 +465,7 @@ namespace
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.alphaDrivenTint,
 			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
-			a_definition.aoStrength, a_definition.tintColorValue, a_definition.emission, a_definition.transparency,
+			a_definition.aoStrength, a_definition.tintColorValue, 0.0f, a_definition.transparency,
 			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
 			a_definition.highlightHue, a_previewActive ? 1.0f : 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
@@ -535,7 +533,6 @@ namespace
 		j["tintKeepShading"] = def.tintKeepShading;
 		j["tintSpecularTint"] = def.tintSpecularTint;
 		j["tintThickness"] = def.tintThickness;
-		j["emission"] = def.emission;
 		j["transparency"] = std::clamp(def.transparency, 0.0f, 1.0f);
 		j["overallOpacity"] = std::clamp(def.overallOpacity, 0.0f, 1.0f);
 		return j;
@@ -956,7 +953,6 @@ void StockingMaterial::LoadDefinitions()
 			def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 			def.tintThickness = config.value("tintThickness", def.tintThickness);
-			def.emission = std::max(config.value("emission", def.emission), 0.0f);
 			def.transparency = std::clamp(config.value("transparency", def.transparency), 0.0f, 1.0f);
 			def.overallOpacity = std::clamp(config.value("overallOpacity", def.overallOpacity), 0.0f, 1.0f);
 
@@ -1872,7 +1868,6 @@ bool StockingMaterial::ExportMaterialAsset(const StockingDefinition& a_definitio
 	preview["tintColorValue"] = std::clamp(a_definition.tintColorValue, 0.0f, 1.0f);
 	preview["tintKeepShading"] = a_definition.tintKeepShading;
 	preview["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
-	preview["emission"] = a_definition.emission;
 	preview["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
 	preview["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
 
@@ -1954,7 +1949,6 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	config["tintKeepShading"] = a_definition.tintKeepShading;
 	config["tintSpecularTint"] = a_definition.tintSpecularTint;
 	config["tintThickness"] = a_definition.tintThickness;
-	config["emission"] = a_definition.emission;
 	config["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
 	config["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
 
@@ -2442,28 +2436,6 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ preview controls
 	{
 		Util::SectionCard card("##StockingPreview", ICON_TI_EYE, T("feature.stocking_material.preview", "Preview"));
-		ImGui::TextDisabled("%s", previewActive
-		    ? T("feature.stocking_material.mode_preview", "Mode: Preview - applied document saved look; selected target uses live parameters")
-		    : T("feature.stocking_material.mode_runtime", "Mode: Replacement + Runtime — bake/texture preview off"));
-		if (!exportedBindingsLoaded) {
-			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "%s", T("feature.stocking_material.export_not_applied_warning", "No export document applied - Stocking is inactive except temporary scan previews. Use Export > Apply."));
-		}
-		if (previewActive) {
-			ImGui::Text("%s: %s", T("feature.stocking_material.preview_material", "Material"), def.name.c_str());
-			if (!previewTargetTextures.empty()) {
-				ImGui::TextWrapped("%s: %s", T("feature.stocking_material.preview_target", "Target"), previewTargetName.c_str());
-			} else {
-				ImGui::TextDisabled("%s", T("feature.stocking_material.preview_target_none", "Target: none (definition texture matching)"));
-			}
-			ImGui::TextDisabled("%s", T("feature.stocking_material.preview_active", "Preview active — live bake + Runtime Shader; leave active for persistent preview."));
-			ImGui::Separator();
-
-			const char* emissionLabel = T("feature.stocking_material.emission", "Emission");
-			Util::FitNextItemWithLabel(emissionLabel);
-			ImGui::SliderFloat(emissionLabel, &def.emission, 0.0f, 2.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.emission_hint", "Preview-only effect: shown while previewing; it is not baked into BaseColor/Normal and not part of the final material."), false);
-		}
-
 		if (previewActive) {
 			if (Util::Button(T("feature.stocking_material.stop_preview", "Stop Preview"))) {
 				previewActive = false;
@@ -2476,18 +2448,6 @@ void StockingMaterial::DrawSettings()
 				settings.previewMode = true;
 				InvalidatePlayerRenderPasses();
 			}
-		}
-		Util::SettingHint(T("feature.stocking_material.preview_hint", "Preview shows the applied export document's saved look. Only a selected Scan target previews with the live preset parameters; clearing that selection stops all live parameter edits. Stop Preview switches to Replacement + Runtime using the same document snapshot."), false);
-
-		Util::SettingHint(T("feature.stocking_material.preview_document_hint", "Applied-document equipment uses the saved showcase from the document. Select a Scan candidate to temporarily preview it with the current live preset; deselect it to return to the saved look (or no effect if no document is applied)."), false);
-
-		bool hijackEnabled = shaderHijackTest.load(std::memory_order_relaxed);
-		if (ImGui::Checkbox(T("feature.stocking_material.hijack_test", "Hijack Test: keep native/PBR material (force our shader)"), &hijackEnabled)) {
-			shaderHijackTest.store(hijackEnabled, std::memory_order_relaxed);
-		}
-		Util::SettingHint(T("feature.stocking_material.hijack_test_hint", "Validation mode: matches current definitions by diffuse texture, keeps the native/PBR material object, and forces the Stocking shader. Final interception will use installed BaseColor-path markers. Uncheck to restore the old material-conversion path."), false);
-		if (!previewActive) {
-			Util::StatusBanner(ICON_TI_PLAYER_PAUSE, T("feature.stocking_material.preview_stopped", "Replacement + Runtime mode — bake/texture preview off; Runtime Shader stays active."), ImVec4(0.75f, 0.75f, 0.75f, 1.0f));
 		}
 	}
 
