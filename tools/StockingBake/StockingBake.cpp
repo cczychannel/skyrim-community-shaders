@@ -163,6 +163,37 @@ namespace
 		return result;
 	}
 
+	// Body and hand skin maps are shared actor assets and must never be written
+	// by the stocking bake tool.
+	bool IsExcludedSkinTexture(std::wstring_view a_path)
+	{
+		const std::wstring path = ToLower(std::wstring(a_path));
+		static constexpr const wchar_t* kExcludedTokens[] = {
+			L"\\bodychange\\",
+			L"\\femalebody",
+			L"\\femalehands",
+			L"\\femalehead",
+			L"\\malebody",
+			L"\\malehands",
+			L"\\malehead",
+		};
+		for (const wchar_t* token : kExcludedTokens) {
+			if (path.find(token) != std::wstring::npos) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void RemoveExcludedSkinTextures(std::vector<std::wstring>& a_textures)
+	{
+		a_textures.erase(
+			std::remove_if(a_textures.begin(), a_textures.end(), [](const std::wstring& a_texture) {
+				return IsExcludedSkinTexture(a_texture);
+			}),
+			a_textures.end());
+	}
+
 	std::string GenericPathUtf8(const fs::path& a_path)
 	{
 		return WideToUtf8(a_path.generic_wstring());
@@ -1831,7 +1862,10 @@ namespace
 		if (a_equipment.contains("normalTextures") && a_equipment["normalTextures"].is_array()) {
 			for (const auto& value : a_equipment["normalTextures"]) {
 				if (value.is_string()) {
-					normals.push_back(Utf8ToWide(value.get<std::string>()));
+					std::wstring normal = Utf8ToWide(value.get<std::string>());
+					if (!IsExcludedSkinTexture(normal)) {
+						normals.push_back(std::move(normal));
+					}
 				}
 			}
 		}
@@ -1978,6 +2012,10 @@ namespace
 			if (value.is_string()) {
 				baseVirtualTextures.push_back(Utf8ToWide(value.get<std::string>()));
 			}
+		}
+		RemoveExcludedSkinTextures(baseVirtualTextures);
+		if (baseVirtualTextures.empty()) {
+			throw std::runtime_error("job contains only excluded body/hand skin textures: " + PathToUtf8(a_jobPath));
 		}
 		const std::vector<std::wstring> normalVirtualTextures = NormalTexturePathsForJob(equipment, a_resolver, baseVirtualTextures);
 		{
@@ -2556,6 +2594,7 @@ namespace
 						}
 					}
 				}
+				RemoveExcludedSkinTextures(baseVirtualTextures);
 				const std::vector<std::wstring> normalVirtualTextures = NormalTexturePathsForJob(equipment, a_resolver, baseVirtualTextures);
 				jobReport["normalTextures"] = json::array();
 
@@ -2685,12 +2724,19 @@ namespace
 				}
 			}
 		}
+		RemoveExcludedSkinTextures(textures);
+		if (textures.empty()) {
+			throw std::runtime_error("job contains only excluded body/hand skin textures");
+		}
 		const std::vector<std::wstring> normals = NormalTexturePathsForJob(equipment, a_resolver, textures);
 		std::set<std::wstring> seen;
 		for (const std::wstring& texture : textures) {
 			seen.insert(ToLower(texture));
 		}
 		for (const std::wstring& normal : normals) {
+			if (IsExcludedSkinTexture(normal)) {
+				continue;
+			}
 			const std::wstring key = ToLower(normal);
 			if (seen.insert(key).second) {
 				textures.push_back(normal);

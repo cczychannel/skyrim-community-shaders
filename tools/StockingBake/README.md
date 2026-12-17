@@ -118,6 +118,10 @@ The report lists removed jobs, removed output folders, blocked orphans and error
   the whole group is blocked (one source may be shared by more than one equipment job,
   especially body BaseColor/Normal maps). The path report carries `sharedMarkerJob`
   and `sharedMarkerTexture`.
+- **Skin-map exclusion**: body and hand skin textures (for example the `bodychange`
+  actor maps and `femalebody` / `femalehands` DDS files) are never included in target
+  lists, bake output, or live replacement. They belong to the actor, not the stocking
+  equipment.
 - **Group preflight in the GUI**: a group replacement only proceeds when every
   BaseColor/Normal row is resolved, baked, current, unshared, and has no marker conflict.
 - **Swap preflight**: a job is checked for a matching baked signature, missing baked DDS files,
