@@ -1515,6 +1515,8 @@ else()
 endif()
 add_custom_target("Package-AIO-Manual" DEPENDS ${AIO_PACKAGE})
 
+add_subdirectory(${CMAKE_SOURCE_DIR}/tools/StockingBake)
+
 message("*************************************************************")
 message("Community Shaders configuration complete")
 message(
