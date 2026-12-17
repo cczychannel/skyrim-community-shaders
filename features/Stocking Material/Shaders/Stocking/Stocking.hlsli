@@ -168,7 +168,7 @@ namespace Stocking
 			float knitRotSin, knitRotCos;
 			sincos(radians(params5.y), knitRotSin, knitRotCos);
 			const float2 rotated = float2(knitRotCos * knitUv.x - knitRotSin * knitUv.y,
-			                              knitRotSin * knitUv.x + knitRotCos * knitUv.y);
+				knitRotSin * knitUv.x + knitRotCos * knitUv.y);
 
 			// Gradients from the continuous coordinate, sample uses frac() so tiling works with a clamped sampler.
 			const float2 duv = ddx(rotated);
@@ -196,7 +196,7 @@ namespace Stocking
 		const float alphaBroad = max(roughness * 1.60, 0.05);
 
 		const float3 specular = (AnisotropicSpecular(Nspec, Tspec, Bspec, L, V, alphaAlong, alphaFine) * fineWeight +
-		                         AnisotropicSpecular(Nspec, Tspec, Bspec, L, V, alphaAlong, alphaBroad) * (1.0 - fineWeight)) *
+									AnisotropicSpecular(Nspec, Tspec, Bspec, L, V, alphaAlong, alphaBroad) * (1.0 - fineWeight)) *
 		                        params0.y * 0.3 * Color::PBRLightingCompensation * a_context.lightColor * a_context.detailedShadow;
 
 		// The composite multiplies diffuse by material.BaseColor (already tinted by ApplyBaseColor).
@@ -235,7 +235,6 @@ namespace Stocking
 			a_output.diffuse *= depth;
 		}
 	}
-
 
 	/** @brief Baked weave AO mask, sampled with the same tiling/rotation as the weave normal. */
 	float SampleWeaveAo(float2 a_uv)

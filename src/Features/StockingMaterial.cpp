@@ -8,15 +8,15 @@
 #include "Stocking/BSLightingShaderMaterialStocking.h"
 #include "TruePBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
-#include "Utils/UI.h"
 #include "Utils/DebugSection.h"
+#include "Utils/UI.h"
 
 #include <DirectXTex.h>
 
 #include <algorithm>
 #include <cctype>
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 #include <cwctype>
 #include <filesystem>
 #include <format>
@@ -140,7 +140,6 @@ namespace
 		a_target.knitTargetStd = a_source.knitTargetStd;
 		a_target.knitFlipY = a_source.knitFlipY;
 	}
-
 
 	void LoadPresetParameters(const json& config, StockingDefinition& def)
 	{
@@ -278,15 +277,11 @@ namespace
 	HRESULT LoadKnitImageRgba8(const std::filesystem::path& a_path, DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
 	{
 		const bool isDds = _wcsicmp(a_path.extension().c_str(), L".dds") == 0;
-		HRESULT hr = isDds
-		                ? DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, a_source)
-		                : DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, a_source);
+		HRESULT hr = isDds ? DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, a_source) : DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, a_source);
 		if (FAILED(hr)) {
 			// Files are frequently mislabelled (.jpg that is really DDS and vice versa).
 			DirectX::ScratchImage retry;
-			const HRESULT hr2 = isDds
-			                        ? DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, retry)
-			                        : DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, retry);
+			const HRESULT hr2 = isDds ? DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, retry) : DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, retry);
 			if (FAILED(hr2)) {
 				logger::error("[StockingMaterial] normal map read failed for {} (dds=0x{:08X}, wic=0x{:08X})", a_path.string(),
 					static_cast<std::uint32_t>(isDds ? hr : hr2), static_cast<std::uint32_t>(isDds ? hr2 : hr));
@@ -481,8 +476,8 @@ namespace
 				const auto type = SIE::ShaderCache::LightingShaderTechniques::None;
 
 				flags &= ~(static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) |
-				           static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred) |
-				           static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Specular));
+						   static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred) |
+						   static_cast<std::uint32_t>(SIE::ShaderCache::LightingShaderFlags::Specular));
 
 				pass->passEnum = ((static_cast<std::uint32_t>(type) << 24) | flags) + SIE::ShaderCache::LightingTechniqueStart;
 			}
@@ -609,17 +604,17 @@ namespace
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
 						if (const auto* preset = feature.FindPresetForGeometry(a_pass->geometry, base)) {
-						if (preset->dataTexture) {
-							ID3D11ShaderResourceView* srv = preset->dataTexture->srv.get();
-							globals::d3d::context->PSSetShaderResources(104, 1, &srv);
-						}
+							if (preset->dataTexture) {
+								ID3D11ShaderResourceView* srv = preset->dataTexture->srv.get();
+								globals::d3d::context->PSSetShaderResources(104, 1, &srv);
+							}
 
-						const Texture2D* knit = preset->knitCustom ? preset->knitCustom.get() : feature.knitNeutral.get();
-						if (knit) {
-							ID3D11ShaderResourceView* knitSrv = knit->srv.get();
-							globals::d3d::context->PSSetShaderResources(107, 1, &knitSrv);
+							const Texture2D* knit = preset->knitCustom ? preset->knitCustom.get() : feature.knitNeutral.get();
+							if (knit) {
+								ID3D11ShaderResourceView* knitSrv = knit->srv.get();
+								globals::d3d::context->PSSetShaderResources(107, 1, &knitSrv);
+							}
 						}
-					}
 					}
 				}
 			}
@@ -1181,8 +1176,8 @@ const StockingDefinition* StockingMaterial::FindActiveDefinitionByMaterial(const
 			continue;
 		}
 		if (std::any_of(definition.textures.begin(), definition.textures.end(), [&](const std::string& texture) {
-			return texture == normalized;
-		})) {
+				return texture == normalized;
+			})) {
 			return &definition;
 		}
 	}
@@ -1288,9 +1283,7 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 				if (a_formID == 0 || !seen.insert(a_formID).second) {
 					return;
 				}
-				RE::Actor* actor = a_formID == kStockingPlayerRefFormID
-				    ? RE::PlayerCharacter::GetSingleton()
-				    : RE::TESForm::LookupByID<RE::Actor>(a_formID);
+				RE::Actor* actor = a_formID == kStockingPlayerRefFormID ? RE::PlayerCharacter::GetSingleton() : RE::TESForm::LookupByID<RE::Actor>(a_formID);
 				if (actor) {
 					if (const auto* actorRoot = actor->Get3D()) {
 						cache.actorRoots.try_emplace(actorRoot, a_formID);
@@ -1716,7 +1709,7 @@ void StockingMaterial::SelectScanEntry(int a_index)
 
 	RemoveProvisionalTarget();
 	if (presets.empty()) {
-		targetStatus = T("feature.stocking_material.target_preset_failed", "No preset is loaded; add a preset first.");
+		targetStatus = T("feature.stocking_material.target_preset_requires_preset", "No preset is loaded; add a preset first.");
 		return;
 	}
 	if (CreateProvisionalTarget(entry, entryTextures) < 0) {
@@ -1981,22 +1974,22 @@ void StockingMaterial::DrawSettings()
 			Util::SettingHint(T("feature.stocking_material.scan_target_actor_hint", "In the console, click the actor you want to scan, then press Scan equipped garments."), false);
 		}
 		if (!scanListCollapsed) {
-		if (scanEntries.empty()) {
-			Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan the console-selected actor, then select one garment to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
-		} else {
-			Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it."), false);
-			for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
-				const auto& entry = scanEntries[i];
-				ImGui::PushID(i);
-				const std::string label = std::format("{}  ({} mesh)", entry.name, entry.meshCount);
-				if (ImGui::Selectable(label.c_str(), selectedScanIndex == i)) {
-					SelectScanEntry(i);
+			if (scanEntries.empty()) {
+				Util::SettingHint(T("feature.stocking_material.target_garment_empty", "Scan the console-selected actor, then select one garment to preview it with the current preset. Use Add to Active Equipment to persist it."), false);
+			} else {
+				Util::SettingHint(T("feature.stocking_material.target_garment_hint", "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it."), false);
+				for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
+					const auto& entry = scanEntries[i];
+					ImGui::PushID(i);
+					const std::string label = std::format("{}  ({} mesh)", entry.name, entry.meshCount);
+					if (ImGui::Selectable(label.c_str(), selectedScanIndex == i)) {
+						SelectScanEntry(i);
+					}
+					ImGui::PopID();
+					const std::string displayPath = GetScanEntryDisplayPath(entry);
+					ImGui::TextDisabled("    %s", displayPath.c_str());
 				}
-				ImGui::PopID();
-				const std::string displayPath = GetScanEntryDisplayPath(entry);
-				ImGui::TextDisabled("    %s", displayPath.c_str());
 			}
-		}
 		}
 		if (!targetStatus.empty()) {
 			Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, targetStatus.c_str(), ImVec4(1.0f, 0.6f, 0.25f, 1.0f));
@@ -2031,78 +2024,77 @@ void StockingMaterial::DrawSettings()
 	settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
 	// ------------------------------------------------------------------ active equipment
 	{
-	Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.active_equipment", "Active Equipment"));
+		Util::SectionCard definitionsCard("##StockingDefinitions", ICON_TI_PALETTE, T("feature.stocking_material.active_equipment", "Active Equipment"));
 
-	ImGui::TextWrapped("%s", status.c_str());
-	if (Util::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
-		ReloadDefinitions();
-		presetStatus.clear();
-	}
-	Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each row binds its target actor's 3D targetRoot with a player-scope BaseColor fallback and uses its selected preset."), false);
-
-	if (definitions.empty()) {
-		ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded. Scan equipped garments and add one below."));
-	}
-
-	int deleteEquipmentIndex = -1;
-	for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
-		if (definitions[i].provisional) {
-			continue;
+		ImGui::TextWrapped("%s", status.c_str());
+		if (Util::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
+			ReloadDefinitions();
+			presetStatus.clear();
 		}
-		ImGui::PushID(i);
-		const float available = ImGui::GetContentRegionAvail().x;
-		const float nameWidth = std::max(120.0f, available - 250.0f);
-		const std::string rowLabel = std::format("{}  [{}]", definitions[i].name, actorLabel(definitions[i].targetActorFormID, definitions[i].targetActorName));
-		if (ImGui::Selectable(rowLabel.c_str(), settings.selectedDefinition == i, 0, ImVec2(nameWidth, ImGui::GetFrameHeight()))) {
-			settings.selectedDefinition = i;
+		Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each row binds its target actor's 3D targetRoot with a player-scope BaseColor fallback and uses its selected preset."), false);
+
+		if (definitions.empty()) {
+			ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded. Scan equipped garments and add one below."));
 		}
-		ImGui::SameLine();
-		const StockingDefinition* boundPreset = FindPreset(definitions[i].presetId);
-		ImGui::SetNextItemWidth(150.0f);
-		if (ImGui::BeginCombo("##equipmentPreset", boundPreset ? boundPreset->name.c_str() : "(none)")) {
-			for (int p = 0; p < static_cast<int>(presets.size()); ++p) {
-				const bool selected = boundPreset && _stricmp(boundPreset->presetId.c_str(), presets[p].presetId.c_str()) == 0;
-				if (ImGui::Selectable(presets[p].name.c_str(), selected)) {
-					definitions[i].presetId = presets[p].presetId;
-					SaveDefinition(definitions[i]);
-					InvalidateGeometryLookupCache();
+
+		int deleteEquipmentIndex = -1;
+		for (int i = 0; i < static_cast<int>(definitions.size()); ++i) {
+			if (definitions[i].provisional) {
+				continue;
+			}
+			ImGui::PushID(i);
+			const float available = ImGui::GetContentRegionAvail().x;
+			const float nameWidth = std::max(120.0f, available - 250.0f);
+			const std::string rowLabel = std::format("{}  [{}]", definitions[i].name, actorLabel(definitions[i].targetActorFormID, definitions[i].targetActorName));
+			if (ImGui::Selectable(rowLabel.c_str(), settings.selectedDefinition == i, 0, ImVec2(nameWidth, ImGui::GetFrameHeight()))) {
+				settings.selectedDefinition = i;
+			}
+			ImGui::SameLine();
+			const StockingDefinition* boundPreset = FindPreset(definitions[i].presetId);
+			ImGui::SetNextItemWidth(150.0f);
+			if (ImGui::BeginCombo("##equipmentPreset", boundPreset ? boundPreset->name.c_str() : "(none)")) {
+				for (int p = 0; p < static_cast<int>(presets.size()); ++p) {
+					const bool selected = boundPreset && _stricmp(boundPreset->presetId.c_str(), presets[p].presetId.c_str()) == 0;
+					if (ImGui::Selectable(presets[p].name.c_str(), selected)) {
+						definitions[i].presetId = presets[p].presetId;
+						SaveDefinition(definitions[i]);
+						InvalidateGeometryLookupCache();
+					}
+					if (selected) {
+						ImGui::SetItemDefaultFocus();
+					}
 				}
-				if (selected) {
-					ImGui::SetItemDefaultFocus();
+				ImGui::EndCombo();
+			}
+			ImGui::SameLine();
+			if (Util::Button(T("feature.stocking_material.delete_equipment", "Delete"))) {
+				deleteEquipmentIndex = i;
+			}
+			ImGui::PopID();
+		}
+		if (deleteEquipmentIndex >= 0) {
+			std::error_code ec;
+			if (!definitions[deleteEquipmentIndex].sourceFile.empty()) {
+				std::filesystem::remove(definitions[deleteEquipmentIndex].sourceFile, ec);
+			}
+			definitions.erase(definitions.begin() + deleteEquipmentIndex);
+			byTexture.clear();
+			for (std::size_t i = 0; i < definitions.size(); ++i) {
+				for (const auto& texture : definitions[i].textures) {
+					byTexture.try_emplace(texture, i);
 				}
 			}
-			ImGui::EndCombo();
-		}
-		ImGui::SameLine();
-		if (Util::Button(T("feature.stocking_material.delete_equipment", "Delete"))) {
-			deleteEquipmentIndex = i;
-		}
-		ImGui::PopID();
-	}
-	if (deleteEquipmentIndex >= 0) {
-		std::error_code ec;
-		if (!definitions[deleteEquipmentIndex].sourceFile.empty()) {
-			std::filesystem::remove(definitions[deleteEquipmentIndex].sourceFile, ec);
-		}
-		definitions.erase(definitions.begin() + deleteEquipmentIndex);
-		byTexture.clear();
-		for (std::size_t i = 0; i < definitions.size(); ++i) {
-			for (const auto& texture : definitions[i].textures) {
-				byTexture.try_emplace(texture, i);
+			loadedDefinitions = !definitions.empty();
+			if (!definitions.empty()) {
+				settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 			}
+			InvalidateBindingRenderPasses();
 		}
-		loadedDefinitions = !definitions.empty();
-		if (!definitions.empty()) {
+		if (definitions.empty()) {
+			settings.selectedDefinition = 0;
+		} else {
 			settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 		}
-		InvalidateBindingRenderPasses();
-	}
-	if (definitions.empty()) {
-		settings.selectedDefinition = 0;
-	} else {
-		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
-	}
-
 	}
 
 	// ------------------------------------------------------------------ presets
@@ -2166,127 +2158,126 @@ void StockingMaterial::DrawSettings()
 		drawRuntimeShader(def);
 	}
 
-		// ------------------------------------------------------------------ bake: BaseColor
-		{
-			Util::SectionCard card("##StockingBakeBaseColor", ICON_TI_PALETTE, T("feature.stocking_material.section_bake_basecolor", "Bake → BaseColor"));
-			Util::SettingHint(T("feature.stocking_material.section_bake_basecolor_hint", "Final material: these values are baked into BaseColor. The preview currently shows the live Stocking shader until the baker is implemented."), false);
-			Util::SettingColumns columns("##StockingBakeBaseColorColumns");
+	// ------------------------------------------------------------------ bake: BaseColor
+	{
+		Util::SectionCard card("##StockingBakeBaseColor", ICON_TI_PALETTE, T("feature.stocking_material.section_bake_basecolor", "Bake → BaseColor"));
+		Util::SettingHint(T("feature.stocking_material.section_bake_basecolor_hint", "Final material: these values are baked into BaseColor. The preview currently shows the live Stocking shader until the baker is implemented."), false);
+		Util::SettingColumns columns("##StockingBakeBaseColorColumns");
 
-			ImGui::TextDisabled("%s", T("feature.stocking_material.tint_mode", "Tint Mode"));
-			int tintModeIndex = std::clamp(static_cast<int>(def.tintMode), 0, 2);
-			const char* tintModeLabels[3] = {
-				T("feature.stocking_material.tint_mode_clip", "Clip"),
-				T("feature.stocking_material.tint_mode_thickness", "Thickness"),
-				T("feature.stocking_material.tint_mode_multiply", "Multiply")
-			};
-			Util::SegmentedControl("##StockingTintMode", tintModeLabels, 3, tintModeIndex);
-			def.tintMode = static_cast<float>(tintModeIndex);
+		ImGui::TextDisabled("%s", T("feature.stocking_material.tint_mode", "Tint Mode"));
+		int tintModeIndex = std::clamp(static_cast<int>(def.tintMode), 0, 2);
+		const char* tintModeLabels[3] = {
+			T("feature.stocking_material.tint_mode_clip", "Clip"),
+			T("feature.stocking_material.tint_mode_thickness", "Thickness"),
+			T("feature.stocking_material.tint_mode_multiply", "Multiply")
+		};
+		Util::SegmentedControl("##StockingTintMode", tintModeLabels, 3, tintModeIndex);
+		def.tintMode = static_cast<float>(tintModeIndex);
 
-			const char* coverageLabel = T("feature.stocking_material.tint_coverage", "Coverage");
-			Util::FitNextItemWithLabel(coverageLabel);
-			ImGui::SliderFloat(coverageLabel, &def.tintOverride, 0.0f, 1.0f, "%.2f");
+		const char* coverageLabel = T("feature.stocking_material.tint_coverage", "Coverage");
+		Util::FitNextItemWithLabel(coverageLabel);
+		ImGui::SliderFloat(coverageLabel, &def.tintOverride, 0.0f, 1.0f, "%.2f");
 
-			const char* alphaDrivenLabel = T("feature.stocking_material.alpha_driven_tint", "Alpha Driven Tint");
-			Util::FitNextItemWithLabel(alphaDrivenLabel);
-			ImGui::SliderFloat(alphaDrivenLabel, &def.alphaDrivenTint, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.alpha_driven_tint_hint", "Uses the original texture alpha as a secondary Coverage multiplier: transparent areas are recoloured less, opaque areas fully. Only affects colour, never opacity; Coverage=0 still disables it."), false);
+		const char* alphaDrivenLabel = T("feature.stocking_material.alpha_driven_tint", "Alpha Driven Tint");
+		Util::FitNextItemWithLabel(alphaDrivenLabel);
+		ImGui::SliderFloat(alphaDrivenLabel, &def.alphaDrivenTint, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.alpha_driven_tint_hint", "Uses the original texture alpha as a secondary Coverage multiplier: transparent areas are recoloured less, opaque areas fully. Only affects colour, never opacity; Coverage=0 still disables it."), false);
 
-			const char* hueLabel = T("feature.stocking_material.tint_hue", "Hue");
-			Util::FitNextItemWithLabel(hueLabel);
-			ImGui::SliderFloat(hueLabel, &def.tintHue, 0.0f, 1.0f, "%.2f");
+		const char* hueLabel = T("feature.stocking_material.tint_hue", "Hue");
+		Util::FitNextItemWithLabel(hueLabel);
+		ImGui::SliderFloat(hueLabel, &def.tintHue, 0.0f, 1.0f, "%.2f");
 
-			columns.Next();
+		columns.Next();
 
-			const char* saturationLabel = T("feature.stocking_material.tint_saturation", "Saturation");
-			Util::FitNextItemWithLabel(saturationLabel);
-			ImGui::SliderFloat(saturationLabel, &def.tintSaturation, 0.0f, 1.0f, "%.2f");
+		const char* saturationLabel = T("feature.stocking_material.tint_saturation", "Saturation");
+		Util::FitNextItemWithLabel(saturationLabel);
+		ImGui::SliderFloat(saturationLabel, &def.tintSaturation, 0.0f, 1.0f, "%.2f");
 
-			const char* colourValueLabel = T("feature.stocking_material.tint_color_value", "Brightness");
-			Util::FitNextItemWithLabel(colourValueLabel);
-			ImGui::SliderFloat(colourValueLabel, &def.tintColorValue, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "HSB brightness of the tint colour: 0 = black, 1 = full. Coverage decides whether the colour is applied."), false);
+		const char* colourValueLabel = T("feature.stocking_material.tint_color_value", "Brightness");
+		Util::FitNextItemWithLabel(colourValueLabel);
+		ImGui::SliderFloat(colourValueLabel, &def.tintColorValue, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "HSB brightness of the tint colour: 0 = black, 1 = full. Coverage decides whether the colour is applied."), false);
 
-			const char* keepShadingLabel = T("feature.stocking_material.tint_keep_shading", "Keep Fabric Shading");
-			Util::FitNextItemWithLabel(keepShadingLabel);
-			ImGui::SliderFloat(keepShadingLabel, &def.tintKeepShading, 0.0f, 1.0f, "%.2f");
+		const char* keepShadingLabel = T("feature.stocking_material.tint_keep_shading", "Keep Fabric Shading");
+		Util::FitNextItemWithLabel(keepShadingLabel);
+		ImGui::SliderFloat(keepShadingLabel, &def.tintKeepShading, 0.0f, 1.0f, "%.2f");
 
-			columns.Next();
+		columns.Next();
 
-			const char* aoLabel = T("feature.stocking_material.ao_strength", "AO Strength");
-			Util::FitNextItemWithLabel(aoLabel);
-			ImGui::SliderFloat(aoLabel, &def.aoStrength, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.ao_hint", "AO strength; final material bakes it into BaseColor (no runtime AO final overlay is kept)."), false);
+		const char* aoLabel = T("feature.stocking_material.ao_strength", "AO Strength");
+		Util::FitNextItemWithLabel(aoLabel);
+		ImGui::SliderFloat(aoLabel, &def.aoStrength, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.ao_hint", "AO strength; final material bakes it into BaseColor (no runtime AO final overlay is kept)."), false);
 
-			const char* transparencyLabel = T("feature.stocking_material.transparency", "Transparency");
-			Util::FitNextItemWithLabel(transparencyLabel);
-			ImGui::SliderFloat(transparencyLabel, &def.transparency, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.transparency_hint", "Multiplies opacity linearly: 0 = unchanged, 1 = fully transparent. Never raises opacity. Also becomes the alpha source for Alpha Driven Tint; independent of Coverage."), false);
+		const char* transparencyLabel = T("feature.stocking_material.transparency", "Transparency");
+		Util::FitNextItemWithLabel(transparencyLabel);
+		ImGui::SliderFloat(transparencyLabel, &def.transparency, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.transparency_hint", "Multiplies opacity linearly: 0 = unchanged, 1 = fully transparent. Never raises opacity. Also becomes the alpha source for Alpha Driven Tint; independent of Coverage."), false);
 
-			const char* overallOpacityLabel = T("feature.stocking_material.overall_opacity", "Overall Opacity");
-			Util::FitNextItemWithLabel(overallOpacityLabel);
-			ImGui::SliderFloat(overallOpacityLabel, &def.overallOpacity, 0.0f, 1.0f, "%.2f");
-			Util::SettingHint(T("feature.stocking_material.overall_opacity_hint", "Multiplies the transparency amount (1-alpha) after Transparency: 1 = unchanged, 0 = 3x transparency (e.g. alpha 0.90 -> 0.70, 0.70 -> 0.10). Independent of Coverage and of the Alpha Driven Tint source."), false);
-		}
+		const char* overallOpacityLabel = T("feature.stocking_material.overall_opacity", "Overall Opacity");
+		Util::FitNextItemWithLabel(overallOpacityLabel);
+		ImGui::SliderFloat(overallOpacityLabel, &def.overallOpacity, 0.0f, 1.0f, "%.2f");
+		Util::SettingHint(T("feature.stocking_material.overall_opacity_hint", "Multiplies the transparency amount (1-alpha) after Transparency: 1 = unchanged, 0 = 3x transparency (e.g. alpha 0.90 -> 0.70, 0.70 -> 0.10). Independent of Coverage and of the Alpha Driven Tint source."), false);
+	}
 
-		// ------------------------------------------------------------------ bake: Normal
-		{
-			Util::SectionCard card("##StockingBakeNormal", ICON_TI_REFRESH, T("feature.stocking_material.section_bake_normal", "Bake → Normal"));
-			Util::SettingHint(T("feature.stocking_material.section_bake_normal_hint", "Final material: these values are baked into the fused Normal map (with the selected custom normal)."), false);
-			Util::SettingColumns columns("##StockingBakeNormalColumns");
+	// ------------------------------------------------------------------ bake: Normal
+	{
+		Util::SectionCard card("##StockingBakeNormal", ICON_TI_REFRESH, T("feature.stocking_material.section_bake_normal", "Bake → Normal"));
+		Util::SettingHint(T("feature.stocking_material.section_bake_normal_hint", "Final material: these values are baked into the fused Normal map (with the selected custom normal)."), false);
+		Util::SettingColumns columns("##StockingBakeNormalColumns");
 
-			const char* normalLabel = T("feature.stocking_material.normal_strength", "Normal Map Strength");
-			Util::FitNextItemWithLabel(normalLabel);
-			ImGui::SliderFloat(normalLabel, &def.normalStrength, 0.0f, 1.0f, "%.2f");
+		const char* normalLabel = T("feature.stocking_material.normal_strength", "Normal Map Strength");
+		Util::FitNextItemWithLabel(normalLabel);
+		ImGui::SliderFloat(normalLabel, &def.normalStrength, 0.0f, 1.0f, "%.2f");
 
-			const char* strengthLabel = T("feature.stocking_material.knit_strength", "Weave Normal Strength");
-			Util::FitNextItemWithLabel(strengthLabel);
-			ImGui::SliderFloat(strengthLabel, &def.knitStrength, 0.0f, 1.0f, "%.2f");
+		const char* strengthLabel = T("feature.stocking_material.knit_strength", "Weave Normal Strength");
+		Util::FitNextItemWithLabel(strengthLabel);
+		ImGui::SliderFloat(strengthLabel, &def.knitStrength, 0.0f, 1.0f, "%.2f");
 
-			columns.Next();
+		columns.Next();
 
-			const std::filesystem::path folder = kKnitCustomFolder;
-			const std::filesystem::path current = def.knitCustomPath.empty() ? folder : std::filesystem::path(Utf8ToWide(def.knitCustomPath));
-			const std::string currentName = WideToUtf8(current.filename().wstring());
-			ImGui::TextDisabled("%s", T("feature.stocking_material.knit_folder", "Data\\Shaders\\Stocking\\Custom"));
-			if (ImGui::BeginCombo("##StockingKnitCustom", currentName.empty() ? "<none>" : currentName.c_str())) {
-				for (const auto& file : customNormals) {
-					const bool selected = file == currentName;
-					if (ImGui::Selectable(file.c_str(), selected)) {
-						def.knitCustomPath = "Data/Shaders/Stocking/Custom/" + file;
-						LoadCustomKnit(def);
-					}
-					if (selected) {
-						ImGui::SetItemDefaultFocus();
-					}
+		const std::filesystem::path folder = kKnitCustomFolder;
+		const std::filesystem::path current = def.knitCustomPath.empty() ? folder : std::filesystem::path(Utf8ToWide(def.knitCustomPath));
+		const std::string currentName = WideToUtf8(current.filename().wstring());
+		ImGui::TextDisabled("%s", T("feature.stocking_material.knit_folder", "Data\\Shaders\\Stocking\\Custom"));
+		if (ImGui::BeginCombo("##StockingKnitCustom", currentName.empty() ? "<none>" : currentName.c_str())) {
+			for (const auto& file : customNormals) {
+				const bool selected = file == currentName;
+				if (ImGui::Selectable(file.c_str(), selected)) {
+					def.knitCustomPath = "Data/Shaders/Stocking/Custom/" + file;
+					LoadCustomKnit(def);
 				}
-				ImGui::EndCombo();
+				if (selected) {
+					ImGui::SetItemDefaultFocus();
+				}
 			}
-			if (Util::Button(T("feature.stocking_material.knit_rescan", "Rescan folder"))) {
-				RefreshCustomNormals();
-			}
-
-			columns.Next();
-
-			const char* scaleLabel = T("feature.stocking_material.knit_scale", "UV Tiling");
-			Util::FitNextItemWithLabel(scaleLabel);
-			ImGui::SliderFloat(scaleLabel, &def.knitScale, 0.01f, 10.0f, "%.3f");
-
-			const char* rotationLabel = T("feature.stocking_material.knit_rotation", "Weave Rotation");
-			Util::FitNextItemWithLabel(rotationLabel);
-			ImGui::SliderFloat(rotationLabel, &def.knitRotation, -180.0f, 180.0f, "%.0f°");
-
-			const char* targetLabel = T("feature.stocking_material.knit_target_std", "Normal Target Strength");
-			Util::FitNextItemWithLabel(targetLabel);
-			ImGui::SliderFloat(targetLabel, &def.knitTargetStd, 0.02f, 1.0f, "%.3f");
-			if (ImGui::IsItemDeactivatedAfterEdit()) {
-				LoadCustomKnit(def);
-			}
-
-			if (ImGui::Checkbox(T("feature.stocking_material.knit_flip_y", "Flip Y (OpenGL normals)"), &def.knitFlipY)) {
-				LoadCustomKnit(def);
-			}
+			ImGui::EndCombo();
+		}
+		if (Util::Button(T("feature.stocking_material.knit_rescan", "Rescan folder"))) {
+			RefreshCustomNormals();
 		}
 
+		columns.Next();
+
+		const char* scaleLabel = T("feature.stocking_material.knit_scale", "UV Tiling");
+		Util::FitNextItemWithLabel(scaleLabel);
+		ImGui::SliderFloat(scaleLabel, &def.knitScale, 0.01f, 10.0f, "%.3f");
+
+		const char* rotationLabel = T("feature.stocking_material.knit_rotation", "Weave Rotation");
+		Util::FitNextItemWithLabel(rotationLabel);
+		ImGui::SliderFloat(rotationLabel, &def.knitRotation, -180.0f, 180.0f, "%.0f°");
+
+		const char* targetLabel = T("feature.stocking_material.knit_target_std", "Normal Target Strength");
+		Util::FitNextItemWithLabel(targetLabel);
+		ImGui::SliderFloat(targetLabel, &def.knitTargetStd, 0.02f, 1.0f, "%.3f");
+		if (ImGui::IsItemDeactivatedAfterEdit()) {
+			LoadCustomKnit(def);
+		}
+
+		if (ImGui::Checkbox(T("feature.stocking_material.knit_flip_y", "Flip Y (OpenGL normals)"), &def.knitFlipY)) {
+			LoadCustomKnit(def);
+		}
+	}
 
 	// ------------------------------------------------------------------ save
 	{

@@ -47,15 +47,15 @@ struct StockingDefinition
 	float highlightHue = 0.0f;    // separate HSB hue for Highlight Tint (0..1 turns)
 	float tintSaturation = 1.0f;  // HSB saturation 0..1
 	float tintOverride = 0.0f;
-	float tintColorValue = 1.0f;  // HSB brightness (value) of the tint colour, 0..1
+	float tintColorValue = 1.0f;   // HSB brightness (value) of the tint colour, 0..1
 	float alphaDrivenTint = 0.0f;  // 0..1: scales Coverage by the original texture alpha
 	float tintMode = 0.0f;
 	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
-	float transparency = 0.0f;     // 0..1 linear opacity multiplier (0 = original, 1 = fully transparent)
-	float overallOpacity = 1.0f;   // 0..1: 1 = original, 0 = 3x transparency amount (1-alpha)
-	float aoStrength = 0.0f;       // final black multiply AO overlay strength, 0..1
+	float transparency = 0.0f;    // 0..1 linear opacity multiplier (0 = original, 1 = fully transparent)
+	float overallOpacity = 1.0f;  // 0..1: 1 = original, 0 = 3x transparency amount (1-alpha)
+	float aoStrength = 0.0f;      // final black multiply AO overlay strength, 0..1
 
 	// knit / weave normal
 	float knitScale = 0.2f;
@@ -64,12 +64,12 @@ struct StockingDefinition
 	float knitTargetStd = 0.25f;
 	bool knitFlipY = false;
 
-	std::string sourceFile;  // JSON file this definition was loaded from
-	std::string presetId;    // equipment: bound preset id; preset: own stable id
+	std::string sourceFile;                                      // JSON file this definition was loaded from
+	std::string presetId;                                        // equipment: bound preset id; preset: own stable id
 	std::uint32_t targetActorFormID = kStockingPlayerRefFormID;  // equipment target actor reference; player by default
-	std::string targetActorName;  // optional display name for an NPC target
-	std::string targetRoot;  // equipment: actor-3D root-child node name; empty for presets/legacy fallback
-	bool provisional = false;  // transient scan-preview equipment (not persisted)
+	std::string targetActorName;                                 // optional display name for an NPC target
+	std::string targetRoot;                                      // equipment: actor-3D root-child node name; empty for presets/legacy fallback
+	bool provisional = false;                                    // transient scan-preview equipment (not persisted)
 	eastl::unique_ptr<Texture2D> knitCustom;
 	float knitPeriodTexels = 0.0f;
 	std::uint32_t knitTextureWidth = 0;
@@ -142,7 +142,7 @@ public:
 
 	// knit textures shared by definitions
 	eastl::unique_ptr<Texture2D> knitNeutral;  // 1x1 neutral normal fallback when a definition has no custom weave
-	std::vector<std::string> customNormals;  // file names in Data\Shaders\Stocking\Custom
+	std::vector<std::string> customNormals;    // file names in Data\Shaders\Stocking\Custom
 
 	struct Settings
 	{
@@ -154,7 +154,7 @@ public:
 	// UI state
 	std::string saveStatus;
 	bool saveStatusOk = true;
-	std::atomic<bool> shaderHijackTest{ true };  // validation mode: keep native/PBR material, force our shader
+	std::atomic<bool> shaderHijackTest{ true };    // validation mode: keep native/PBR material, force our shader
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string presetStatus;
 	bool presetStatusOk = true;

@@ -16,10 +16,10 @@ public:
 	~BSLightingShaderMaterialStocking() override;
 
 	// RE::BSShaderMaterial
-	RE::BSShaderMaterial* Create() override;                    // 01
-	void CopyMembers(RE::BSShaderMaterial* a_other) override;   // 02
+	RE::BSShaderMaterial* Create() override;                       // 01
+	void CopyMembers(RE::BSShaderMaterial* a_other) override;      // 02
 	std::uint32_t ComputeCRC32(std::uint32_t a_srcHash) override;  // 04
-	Feature GetFeature() const override;                        // 06
+	Feature GetFeature() const override;                           // 06
 
 	/** @brief Scrap-heap temporary used while a shader property is being prepared. */
 	static BSLightingShaderMaterialStocking* Make();

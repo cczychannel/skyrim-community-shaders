@@ -4328,6 +4328,7 @@
     "feature.stocking_material.target_garment_hint": "Select an equipped garment to preview it with the current preset. Click Add Selected to Active Equipment to make it a persisted active equipment entry. Selecting alone does not add it.",
     "feature.stocking_material.target_needs_definition": "No BaseColor path was found for this garment.",
     "feature.stocking_material.target_preset_failed": "Could not create a target preset for this garment.",
+    "feature.stocking_material.target_preset_requires_preset": "No preset is loaded; add a preset first.",
     "feature.stocking_material.tint_color_value": "Brightness",
     "feature.stocking_material.tint_color_value_hint": "HSB brightness of the tint colour: 0 = black, 1 = full. Coverage decides whether the colour is applied.",
     "feature.stocking_material.tint_coverage": "Coverage",
