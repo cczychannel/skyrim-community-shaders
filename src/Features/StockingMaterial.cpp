@@ -736,6 +736,7 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 	}
 	auto* property = static_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 	if (property->material) {
+		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		auto& feature = globals::features::stockingMaterial;
 		if (feature.settings.enabled && IsStockingMaterial(property->material)) {
 			g_stockingRenderPass = true;
