@@ -667,6 +667,7 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 	}
 	auto* property = static_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 	if (property->material) {
+		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		auto& feature = globals::features::stockingMaterial;
 		if (feature.settings.enabled && (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry))) {
 			g_stockingRenderPass = true;
@@ -1371,7 +1372,7 @@ bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterial
 		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
 		return false;
 	}
-	return (a_geometry ? FindParamSourceForGeometry(a_geometry, a_material) : FindParamSourceForMaterial(a_material)) != nullptr;
+	return (a_geometry ? FindPresetForGeometry(a_geometry, a_material) : FindPresetForMaterial(a_material)) != nullptr;
 }
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
