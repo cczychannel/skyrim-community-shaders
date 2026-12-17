@@ -467,9 +467,26 @@ namespace
 				return renderPasses;
 			}
 
-			feature.EnsureStockingMaterial(a_property);
-			if (!IsStockingMaterial(a_property->material)) {
-				return renderPasses;
+			if (feature.shaderHijackTest.load(std::memory_order_relaxed)) {
+				auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
+				const bool alreadyStocking = IsStockingMaterial(a_property->material);
+				if (!alreadyStocking && !feature.IsShaderHijackMaterial(base, a_geometry)) {
+					return renderPasses;
+				}
+				if (!alreadyStocking && feature.hijackLogged.insert(base).second) {
+					const bool isPbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(base);
+					const auto* def = feature.FindDefinitionForGeometry(a_geometry, base);
+					logger::info("[StockingMaterial] hijack-test matched '{}': {} material (feature {}, diffuse '{}')",
+						def ? def->name : std::string("<unknown>"),
+						isPbr ? "PBR" : "native",
+						static_cast<int>(base ? base->GetFeature() : RE::BSShaderMaterial::Feature::kDefault),
+						base && base->diffuseTexture ? base->diffuseTexture->name.c_str() : "");
+				}
+			} else {
+				feature.EnsureStockingMaterial(a_property);
+				if (!IsStockingMaterial(a_property->material)) {
+					return renderPasses;
+				}
 			}
 
 			for (auto* pass = renderPasses->head; pass != nullptr; pass = pass->next) {
@@ -686,7 +703,7 @@ namespace
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
-					if (IsStockingMaterial(property->material)) {
+					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
 						const auto* params = feature.FindParamSourceForGeometry(a_pass->geometry, base);
 						if (params) {
 							if (params->dataTexture) {
@@ -714,7 +731,7 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSLightingShaderMaterialBase const* a_material)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (feature.settings.enabled && a_material && (StockingMaterial::IsStockingRenderPassActive() || IsStockingMaterial(a_material))) {
+			if (feature.settings.enabled && a_material && (StockingMaterial::IsStockingRenderPassActive() || IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material))) {
 				SetupStockingMaterialConstants(a_shader, a_material);
 				return;
 			}
@@ -738,7 +755,7 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 	if (property->material) {
 		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		auto& feature = globals::features::stockingMaterial;
-		if (feature.settings.enabled && IsStockingMaterial(property->material)) {
+		if (feature.settings.enabled && (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry))) {
 			g_stockingRenderPass = true;
 			if (feature.IsBakedShaderForGeometry(a_pass->geometry, base)) {
 				g_stockingBakedRenderPass = true;
@@ -1604,6 +1621,26 @@ const StockingDefinition* StockingMaterial::FindParamSourceForMaterial(const RE:
 bool StockingMaterial::IsBakedShaderForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
 	return ResolveGeometryBinding(a_geometry, a_material).baked != nullptr;
+}
+
+bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry) const
+{
+	if (!settings.enabled || !shaderHijackTest.load(std::memory_order_relaxed) || !a_material) {
+		return false;
+	}
+	if (a_material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
+		return false;
+	}
+	if (IsStockingMaterial(a_material)) {
+		return false;
+	}
+	// Same special-material exclusions as the regular conversion path.
+	const auto feature = a_material->GetFeature();
+	if (feature == RE::BSShaderMaterial::Feature::kEye || feature == RE::BSShaderMaterial::Feature::kFaceGen ||
+		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
+		return false;
+	}
+	return (a_geometry ? FindParamSourceForGeometry(a_geometry, a_material) : FindParamSourceForMaterial(a_material)) != nullptr;
 }
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
