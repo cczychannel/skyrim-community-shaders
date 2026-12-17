@@ -134,7 +134,6 @@ public:
 	/** @brief Finds a preset by its stable id. */
 	const StockingDefinition* FindPreset(const std::string& a_id) const;
 	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
-	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry = nullptr) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
 	/** @brief Resolves the parameter source: baked snapshot when available, otherwise the bound live preset. */
@@ -182,8 +181,6 @@ public:
 	// UI state
 	std::string saveStatus;
 	bool saveStatusOk = true;
-	std::atomic<bool> shaderHijackTest{ false };    // validation mode: keep native/PBR material, force our shader
-	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string presetStatus;
 	bool presetStatusOk = true;
 	std::string bakeStatus;
