@@ -154,7 +154,7 @@ public:
 	// UI state
 	std::string saveStatus;
 	bool saveStatusOk = true;
-	std::atomic<bool> shaderHijackTest{ true };    // validation mode: keep native/PBR material, force our shader
+	std::atomic<bool> shaderHijackTest{ false };    // validation mode: keep native/PBR material, force our shader
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string presetStatus;
 	bool presetStatusOk = true;
