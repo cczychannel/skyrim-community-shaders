@@ -976,7 +976,6 @@ void StockingMaterial::PostPostLoad()
 
 void StockingMaterial::Reset()
 {
-	ProcessPendingMaterialRestore();
 	if (!loaded) {
 		return;
 	}
@@ -994,9 +993,6 @@ void StockingMaterial::LoadSettings(json& o_json)
 	settings = o_json;
 	if (!o_json.contains("enabled") && o_json.contains("previewMode")) {
 		settings.enabled = o_json.value("previewMode", true);
-	}
-	if (!settings.enabled) {
-		pendingMaterialRestore.store(true, std::memory_order_release);
 	}
 	if (!presets.empty()) {
 		settings.selectedPreset = std::clamp(settings.selectedPreset, 0, static_cast<int>(presets.size()) - 1);
@@ -1035,7 +1031,6 @@ void StockingMaterial::RestoreDefaultSettings()
 
 void StockingMaterial::LoadDefinitions()
 {
-	pendingMaterialRestore.store(true, std::memory_order_release);
 	definitions.clear();
 	byTexture.clear();
 	loadedDefinitions = false;
@@ -1638,44 +1633,6 @@ bool StockingMaterial::IsBakedShaderForGeometry(const RE::BSGeometry* a_geometry
 	return ResolveGeometryBinding(a_geometry, a_material).baked != nullptr;
 }
 
-void StockingMaterial::ProcessPendingMaterialRestore()
-{
-	if (pendingMaterialRestore.exchange(false, std::memory_order_acq_rel)) {
-		RestoreConvertedMaterials();
-	}
-}
-
-void StockingMaterial::RestoreConvertedMaterials()
-{
-	if (convertedMaterials.empty()) {
-		return;
-	}
-
-	std::size_t restored = 0;
-	for (auto& entry : convertedMaterials) {
-		auto* property = entry.second.property.get();
-		if (!property || !property->material || !entry.second.original) {
-			continue;
-		}
-		if (!IsStockingMaterial(property->material)) {
-			continue;
-		}
-
-		property->SetMaterial(entry.second.original.get(), true);
-		property->DoClearRenderPasses();
-		if (IsStockingMaterial(property->material)) {
-			logger::warn("[StockingMaterial] failed to restore native material on property {:p}", static_cast<const void*>(property));
-		} else {
-			++restored;
-		}
-	}
-
-	if (restored > 0) {
-		logger::info("[StockingMaterial] restored {} converted material(s) to native", restored);
-	}
-	convertedMaterials.clear();
-}
-
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
 {
 	if (!settings.enabled) {
@@ -1706,24 +1663,12 @@ bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_pr
 	}
 
 	const std::string textureName = base->diffuseTexture ? base->diffuseTexture->name.c_str() : "";
-	auto* original = base->Create();
-	if (!original) {
-		logger::warn("[StockingMaterial] could not clone native material for '{}'", textureName);
-		return false;
-	}
-	original->CopyMembers(base);
-	std::unique_ptr<RE::BSShaderMaterial> originalGuard(original);
-
 	BSLightingShaderMaterialStocking temp;
 	temp.CopyMembers(base);
 	a_property->SetMaterial(&temp, true);
 
 	const bool converted = IsStockingMaterial(a_property->material);
 	if (converted) {
-		ConvertedMaterial entry;
-		entry.property = RE::NiPointer<RE::BSLightingShaderProperty>(a_property);
-		entry.original = std::move(originalGuard);
-		convertedMaterials[a_property] = std::move(entry);
 		logger::info("[StockingMaterial] converted '{}' -> '{}' (feature was {})", def->name, textureName, static_cast<int>(feature));
 	} else {
 		logger::warn("[StockingMaterial] matched '{}' but conversion failed (feature {})", textureName, static_cast<int>(feature));
@@ -1954,7 +1899,6 @@ void StockingMaterial::RemoveProvisionalTarget()
 		}
 	}
 	if (removed) {
-		pendingMaterialRestore.store(true, std::memory_order_release);
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, std::max(0, static_cast<int>(definitions.size()) - 1));
 		loadedDefinitions = !definitions.empty();
 		RebuildTextureIndex();
@@ -2213,9 +2157,6 @@ void StockingMaterial::DrawSettings()
 	{
 		Util::SectionCard card("##StockingGlobalSwitch", ICON_TI_POWER, T("feature.stocking_material.global_switch", "Global Switch"));
 		if (ImGui::Checkbox(T("feature.stocking_material.enable", "Enable Stocking Material"), &settings.enabled)) {
-			if (!settings.enabled) {
-				pendingMaterialRestore.store(true, std::memory_order_release);
-			}
 			InvalidateBindingRenderPasses();
 		}
 		Util::SettingHint(T("feature.stocking_material.enable_hint", "Off completely stops all Stocking rendering. Active Equipment, presets and scan data are kept."), false);
@@ -2513,7 +2454,6 @@ void StockingMaterial::DrawSettings()
 			ImGui::PopID();
 		}
 		if (deleteEquipmentIndex >= 0) {
-			pendingMaterialRestore.store(true, std::memory_order_release);
 			std::error_code ec;
 			if (!definitions[deleteEquipmentIndex].sourceFile.empty()) {
 				std::filesystem::remove(definitions[deleteEquipmentIndex].sourceFile, ec);

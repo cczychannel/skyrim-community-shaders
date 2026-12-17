@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -13,7 +12,6 @@
 
 #include "Buffer.h"
 #include "Feature.h"
-#include "RE/B/BSLightingShaderProperty.h"
 
 namespace RE
 {
@@ -135,10 +133,9 @@ public:
 	const StockingDefinition* FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Finds a preset by its stable id. */
 	const StockingDefinition* FindPreset(const std::string& a_id) const;
+	/** @brief Test mode: true when this native/PBR material should keep its class but use the Stocking shader. */
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
-	/** @brief Restores converted materials after a definition or global-switch change. */
-	void ProcessPendingMaterialRestore();
 	/** @brief Resolves the parameter source: baked snapshot when available, otherwise the bound live preset. */
 	const StockingDefinition* FindParamSourceForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	/** @brief Same as FindParamSourceForGeometry for callers without a geometry. */
@@ -213,17 +210,6 @@ public:
 private:
 	void LoadDefinitions();
 	void LoadPresets();
-	struct ConvertedMaterial
-	{
-		RE::NiPointer<RE::BSLightingShaderProperty> property;
-		std::unique_ptr<RE::BSShaderMaterial> original;
-	};
-	// Material pointers are restored at the frame boundary so render-pass generation never sees
-	// a property's material change underneath it. Original clones let a target be removed or
-	// the global switch turned off without leaving a dangling stocking material behind.
-	std::unordered_map<RE::BSLightingShaderProperty*, ConvertedMaterial> convertedMaterials;
-	std::atomic<bool> pendingMaterialRestore{ false };
-	void RestoreConvertedMaterials();
 	void ClearBakedSnapshots();
 	bool LoadBakedSnapshots();
 	const StockingBakedSnapshot* FindBakedSnapshotForDefinition(const StockingDefinition& a_definition) const;
