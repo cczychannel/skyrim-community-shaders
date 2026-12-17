@@ -186,6 +186,11 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 		constexpr auto stockingFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::StockingMaterial);
 		vertexDescriptor |= stockingFlag;
 		pixelDescriptor |= stockingFlag;
+		if (globals::features::stockingMaterial.IsStockingBakedRenderPassActive()) {
+			constexpr auto bakedFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::StockingMaterialBaked);
+			vertexDescriptor |= bakedFlag;
+			pixelDescriptor |= bakedFlag;
+		}
 	}
 
 	// Landscape Seams: draw the vanilla terrain permutation while the seams one is compiling or failed.

@@ -32,7 +32,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	StockingMaterial::Settings,
 	selectedDefinition,
 	selectedPreset,
-	enabled)
+	enabled,
+	bakedShader)
 
 namespace
 {
@@ -42,6 +43,15 @@ namespace
 		std::transform(a_path.begin(), a_path.end(), a_path.begin(), [](unsigned char a_char) {
 			return static_cast<char>(std::tolower(a_char));
 		});
+		return a_path;
+	}
+
+	std::string CanonicalTexturePath(std::string a_path)
+	{
+		a_path = NormalizeTexturePath(std::move(a_path));
+		if (a_path.rfind("data\\", 0) == 0) {
+			a_path.erase(0, 5);
+		}
 		return a_path;
 	}
 
@@ -98,7 +108,7 @@ namespace
 	{
 		std::uint32_t frame = UINT32_MAX;
 		std::uint64_t epoch = 0;
-		std::unordered_map<const RE::BSGeometry*, std::pair<const StockingDefinition*, const StockingDefinition*>> entries;
+		std::unordered_map<const RE::BSGeometry*, StockingMaterial::GeometryBinding> entries;
 		std::unordered_map<const RE::NiAVObject*, std::uint32_t> actorRoots;
 		bool actorRootsBuilt = false;
 	};
@@ -127,8 +137,6 @@ namespace
 		a_target.tintOverride = a_source.tintOverride;
 		a_target.tintColorValue = a_source.tintColorValue;
 		a_target.alphaDrivenTint = a_source.alphaDrivenTint;
-		a_target.tintMode = a_source.tintMode;
-		a_target.tintKeepShading = a_source.tintKeepShading;
 		a_target.tintSpecularTint = a_source.tintSpecularTint;
 		a_target.tintThickness = a_source.tintThickness;
 		a_target.transparency = a_source.transparency;
@@ -173,8 +181,6 @@ namespace
 			def.tintColorValue = config.value("tintValue", def.tintColorValue);
 		}
 		def.tintColorValue = std::clamp(def.tintColorValue, 0.0f, 1.0f);
-		def.tintMode = config.value("tintMode", def.tintMode);
-		def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 		def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 		def.tintThickness = config.value("tintThickness", def.tintThickness);
 		def.transparency = std::clamp(config.value("transparency", def.transparency), 0.0f, 1.0f);
@@ -213,6 +219,7 @@ namespace
 
 	// Set while the current render pass (same thread) draws the stocking material.
 	thread_local bool g_stockingRenderPass = false;
+	thread_local bool g_stockingBakedRenderPass = false;
 
 	// Normal maps are frequently BC-compressed, sRGB or BGRA, so pick a conversion path per source.
 	HRESULT CopyKnitPixelsToRgba8(const DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
@@ -493,12 +500,41 @@ namespace
 			a_definition.glossiness, a_definition.specularMult, a_definition.anisotropy, a_definition.fineWeight,
 			a_definition.normalStrength, a_definition.fiberRotation, a_definition.knitStrength, a_definition.knitShading,
 			a_definition.tintHue, a_definition.tintSaturation, a_definition.tintOverride, a_definition.alphaDrivenTint,
-			a_definition.tintMode, a_definition.tintKeepShading, a_definition.tintSpecularTint, a_definition.tintThickness,
+			0.0f, 0.0f, a_definition.tintSpecularTint, a_definition.tintThickness,
 			a_definition.aoStrength, a_definition.tintColorValue, 0.0f, a_definition.transparency,
 			a_definition.knitScale, a_definition.knitRotation, a_definition.overallOpacity, 0.0f,
 			a_definition.highlightHue, a_bakePreviewEnabled ? 1.0f : 0.0f, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 0.0f
 		};
+	}
+
+	void AddStockingParameters(json& a_json, const StockingDefinition& a_definition)
+	{
+		a_json["glossiness"] = a_definition.glossiness;
+		a_json["specularMult"] = a_definition.specularMult;
+		a_json["anisotropy"] = a_definition.anisotropy;
+		a_json["fineWeight"] = a_definition.fineWeight;
+		a_json["normalStrength"] = a_definition.normalStrength;
+		a_json["fiberRotation"] = a_definition.fiberRotation;
+		a_json["knitStrength"] = a_definition.knitStrength;
+		a_json["knitShading"] = a_definition.knitShading;
+		a_json["knitScale"] = a_definition.knitScale;
+		a_json["knitRotation"] = a_definition.knitRotation;
+		a_json["knitCustomPath"] = a_definition.knitCustomPath;
+		a_json["knitTargetStd"] = a_definition.knitTargetStd;
+		a_json["knitFlipY"] = a_definition.knitFlipY;
+		a_json["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
+		a_json["hsb01"] = true;
+		a_json["tintHue"] = a_definition.tintHue;
+		a_json["highlightHue"] = std::clamp(a_definition.highlightHue, 0.0f, 1.0f);
+		a_json["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
+		a_json["tintOverride"] = a_definition.tintOverride;
+		a_json["alphaDrivenTint"] = std::clamp(a_definition.alphaDrivenTint, 0.0f, 1.0f);
+		a_json["tintColorValue"] = std::clamp(a_definition.tintColorValue, 0.0f, 1.0f);
+		a_json["tintSpecularTint"] = a_definition.tintSpecularTint;
+		a_json["tintThickness"] = a_definition.tintThickness;
+		a_json["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
+		a_json["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
 	}
 
 	void CollectScanMaterials(RE::NiAVObject* a_object, StockingMaterial::ScanEntry& a_entry)
@@ -523,6 +559,20 @@ namespace
 							}
 						}
 					}
+					if (material->diffuseTexture && material->normalTexture) {
+						const char* diffuseName = material->diffuseTexture->name.c_str();
+						const char* normalName = material->normalTexture->name.c_str();
+						if (diffuseName && *diffuseName && normalName && *normalName) {
+							std::string normalized = CanonicalTexturePath(normalName);
+							const bool seen = std::any_of(a_entry.normalTextures.begin(), a_entry.normalTextures.end(),
+								[&normalized](const std::string& a_existing) {
+									return _stricmp(a_existing.c_str(), normalized.c_str()) == 0;
+								});
+							if (!seen) {
+								a_entry.normalTextures.emplace_back(std::move(normalized));
+							}
+						}
+					}
 				}
 			}
 		}
@@ -530,6 +580,38 @@ namespace
 		if (auto* node = a_object->AsNode()) {
 			for (const auto& child : node->GetChildren()) {
 				CollectScanMaterials(child.get(), a_entry);
+			}
+		}
+	}
+
+	void CollectNormalTextureMap(RE::NiAVObject* a_object, std::unordered_map<std::string, std::string>& a_normals)
+	{
+		if (!a_object) {
+			return;
+		}
+
+		if (auto* geometry = netimmerse_cast<RE::BSGeometry*>(a_object)) {
+			if (auto* property = geometry->lightingShaderProp_cast()) {
+				if (auto* base = property->material; base && base->GetType() == RE::BSShaderMaterial::Type::kLighting) {
+					auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(base);
+					if (material->diffuseTexture && material->normalTexture) {
+						const char* diffuseName = material->diffuseTexture->name.c_str();
+						const char* normalName = material->normalTexture->name.c_str();
+						if (diffuseName && *diffuseName && normalName && *normalName) {
+							const std::string diffuse = CanonicalTexturePath(diffuseName);
+							const std::string normal = CanonicalTexturePath(normalName);
+							if (!diffuse.empty() && !normal.empty()) {
+								a_normals.try_emplace(diffuse, normal);
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if (auto* node = a_object->AsNode()) {
+			for (const auto& child : node->GetChildren()) {
+				CollectNormalTextureMap(child.get(), a_normals);
 			}
 		}
 	}
@@ -603,16 +685,19 @@ namespace
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
-						if (const auto* preset = feature.FindPresetForGeometry(a_pass->geometry, base)) {
-							if (preset->dataTexture) {
-								ID3D11ShaderResourceView* srv = preset->dataTexture->srv.get();
+						const auto* params = feature.FindParamSourceForGeometry(a_pass->geometry, base);
+						if (params) {
+							if (params->dataTexture) {
+								ID3D11ShaderResourceView* srv = params->dataTexture->srv.get();
 								globals::d3d::context->PSSetShaderResources(104, 1, &srv);
 							}
 
-							const Texture2D* knit = preset->knitCustom ? preset->knitCustom.get() : feature.knitNeutral.get();
-							if (knit) {
-								ID3D11ShaderResourceView* knitSrv = knit->srv.get();
-								globals::d3d::context->PSSetShaderResources(107, 1, &knitSrv);
+							if (!feature.IsBakedShaderForGeometry(a_pass->geometry, base)) {
+								const Texture2D* knit = params->knitCustom ? params->knitCustom.get() : feature.knitNeutral.get();
+								if (knit) {
+									ID3D11ShaderResourceView* knitSrv = knit->srv.get();
+									globals::d3d::context->PSSetShaderResources(107, 1, &knitSrv);
+								}
 							}
 						}
 					}
@@ -640,6 +725,7 @@ namespace
 void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 {
 	g_stockingRenderPass = false;
+	g_stockingBakedRenderPass = false;
 	if (!a_pass || !a_pass->shader || !a_pass->shaderProperty) {
 		return;
 	}
@@ -652,6 +738,9 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 		auto& feature = globals::features::stockingMaterial;
 		if (feature.settings.enabled && (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry))) {
 			g_stockingRenderPass = true;
+			if (feature.IsBakedShaderForGeometry(a_pass->geometry, base)) {
+				g_stockingBakedRenderPass = true;
+			}
 		}
 	}
 }
@@ -659,11 +748,17 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 void StockingMaterial::EndRenderPass()
 {
 	g_stockingRenderPass = false;
+	g_stockingBakedRenderPass = false;
 }
 
 bool StockingMaterial::IsStockingRenderPassActive()
 {
 	return g_stockingRenderPass;
+}
+
+bool StockingMaterial::IsStockingBakedRenderPassActive()
+{
+	return g_stockingBakedRenderPass;
 }
 
 bool StockingMaterial::LoadCustomKnit(StockingDefinition& a_definition) const
@@ -904,6 +999,13 @@ void StockingMaterial::LoadSettings(json& o_json)
 		settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 		RebuildDataTextures();
 	}
+	if (settings.bakedShader) {
+		if (!definitions.empty()) {
+			LoadBakedSnapshots();
+		}
+	} else {
+		ClearBakedSnapshots();
+	}
 	InvalidateGeometryLookupCache();
 }
 
@@ -921,6 +1023,7 @@ void StockingMaterial::SaveSettings(json& o_json)
 void StockingMaterial::RestoreDefaultSettings()
 {
 	settings = {};
+	ClearBakedSnapshots();
 	InvalidateGeometryLookupCache();
 }
 
@@ -966,6 +1069,7 @@ void StockingMaterial::LoadDefinitions()
 			}
 			def.targetActorName = config.value("targetActorName", std::string{});
 			def.textures = config.value("textures", std::vector<std::string>{});
+			def.normalTextures = config.value("normalTextures", std::vector<std::string>{});
 			def.presetId = config.value("preset", std::string{});
 			def.glossiness = config.value("glossiness", def.glossiness);
 			def.specularMult = config.value("specularMult", def.specularMult);
@@ -998,8 +1102,6 @@ void StockingMaterial::LoadDefinitions()
 				def.tintColorValue = config.value("tintValue", def.tintColorValue);
 			}
 			def.tintColorValue = std::clamp(def.tintColorValue, 0.0f, 1.0f);
-			def.tintMode = config.value("tintMode", def.tintMode);
-			def.tintKeepShading = config.value("tintKeepShading", def.tintKeepShading);
 			def.tintSpecularTint = config.value("tintSpecularTint", def.tintSpecularTint);
 			def.tintThickness = config.value("tintThickness", def.tintThickness);
 			def.transparency = std::clamp(config.value("transparency", def.transparency), 0.0f, 1.0f);
@@ -1137,6 +1239,123 @@ void StockingMaterial::LoadPresets()
 	}
 }
 
+void StockingMaterial::ClearBakedSnapshots()
+{
+	bakedSnapshots.clear();
+}
+
+bool StockingMaterial::LoadBakedSnapshots()
+{
+	ClearBakedSnapshots();
+	if (!settings.bakedShader) {
+		return false;
+	}
+
+	const std::filesystem::path dir = std::filesystem::path("Data") / "StockingMaterials" / "BakeJobs";
+	std::error_code ec;
+	if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+		logger::info("[StockingMaterial] Baked Shader: no BakeJobs folder");
+		return false;
+	}
+
+	for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+		if (ec) {
+			break;
+		}
+		if (!entry.is_regular_file() || entry.path().extension() != ".json") {
+			continue;
+		}
+		try {
+			std::ifstream stream(entry.path());
+			if (!stream) {
+				throw std::runtime_error("cannot open bake job");
+			}
+			json job;
+			stream >> job;
+			if (job.value("kind", std::string()) != "StockingMaterialBakeJob") {
+				continue;
+			}
+			if (job.value("schemaVersion", 0) != 1) {
+				logger::warn("[StockingMaterial] Baked Shader: unsupported Bake Texture schema in '{}'", entry.path().string());
+				continue;
+			}
+			const json& equipment = job.at("equipment");
+			StockingBakedSnapshot snapshot;
+			snapshot.jobPath = entry.path().string();
+			snapshot.equipmentSourceFile = equipment.value("sourceFile", std::string{});
+			snapshot.equipmentName = equipment.value("name", std::string{});
+			snapshot.targetRoot = equipment.value("targetRoot", std::string{});
+			snapshot.targetActorFormID = equipment.value("targetActorFormID", kStockingPlayerRefFormID);
+			snapshot.presetId = equipment.value("presetId", std::string{});
+			snapshot.textures = equipment.value("textures", std::vector<std::string>{});
+			for (auto& texture : snapshot.textures) {
+				texture = NormalizeTexturePath(texture);
+			}
+			std::sort(snapshot.textures.begin(), snapshot.textures.end());
+
+			LoadPresetParameters(job.at("parameters"), snapshot.parameters);
+			snapshot.parameters.sourceFile = snapshot.jobPath;
+			snapshot.parameters.presetId = snapshot.presetId;
+			snapshot.parameters.name = snapshot.equipmentName.empty() ? std::string("Baked Shader") : snapshot.equipmentName;
+			snapshot.parameters.dataTexture = CreateDataTexture(snapshot.parameters);
+			snapshot.parameters.dataSnapshot = MakeStockingParams(snapshot.parameters, settings.enabled);
+			if (!snapshot.parameters.dataTexture) {
+				logger::warn("[StockingMaterial] Baked Shader snapshot '{}' has no data texture", snapshot.jobPath);
+			}
+			logger::info("[StockingMaterial] Baked Shader snapshot loaded: equipment '{}' (preset '{}') from '{}'",
+				snapshot.equipmentName, snapshot.presetId, snapshot.jobPath);
+			bakedSnapshots.push_back(std::move(snapshot));
+		} catch (const std::exception& e) {
+			logger::warn("[StockingMaterial] failed to load Bake Texture snapshot '{}': {}", entry.path().string(), e.what());
+		}
+	}
+
+	if (ec) {
+		logger::warn("[StockingMaterial] Baked Shader: error while scanning BakeJobs: {}", ec.message());
+	}
+	logger::info("[StockingMaterial] Baked Shader: loaded {} Bake Texture snapshot(s)", bakedSnapshots.size());
+	return !bakedSnapshots.empty();
+}
+
+const StockingBakedSnapshot* StockingMaterial::FindBakedSnapshotForDefinition(const StockingDefinition& a_definition) const
+{
+	if (a_definition.provisional) {
+		return nullptr;
+	}
+
+	const std::string source = NormalizeTexturePath(a_definition.sourceFile);
+	std::vector<std::string> definitionTextures = a_definition.textures;
+	for (auto& texture : definitionTextures) {
+		texture = NormalizeTexturePath(texture);
+	}
+	std::sort(definitionTextures.begin(), definitionTextures.end());
+
+	for (const auto& snapshot : bakedSnapshots) {
+		if (!source.empty() && !snapshot.equipmentSourceFile.empty() &&
+			NormalizeTexturePath(snapshot.equipmentSourceFile) == source) {
+			return &snapshot;
+		}
+	}
+
+	for (const auto& snapshot : bakedSnapshots) {
+		if (snapshot.equipmentName != a_definition.name) {
+			continue;
+		}
+		if (snapshot.targetActorFormID != a_definition.targetActorFormID) {
+			continue;
+		}
+		const std::string snapshotRoot = snapshot.targetRoot.empty() ? TargetRootFromName(snapshot.equipmentName) : snapshot.targetRoot;
+		if (!snapshotRoot.empty() && !TargetRootMatches(a_definition, snapshotRoot)) {
+			continue;
+		}
+		if (!snapshot.textures.empty() && snapshot.textures != definitionTextures) {
+			continue;
+		}
+		return &snapshot;
+	}
+	return nullptr;
+}
+
 bool StockingMaterial::ReloadDefinitions()
 {
 	LoadDefinitions();
@@ -1147,6 +1366,10 @@ bool StockingMaterial::ReloadDefinitions()
 		}
 	}
 	RebuildDataTextures();
+	ClearBakedSnapshots();
+	if (settings.bakedShader) {
+		LoadBakedSnapshots();
+	}
 	InvalidateBindingRenderPasses();
 	return loadedDefinitions;
 }
@@ -1242,10 +1465,10 @@ bool StockingMaterial::MaterialMatchesAnyStockingTexture(const RE::BSLightingSha
 	return byTexture.find(NormalizeTexturePath(name)) != byTexture.end();
 }
 
-std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial::ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+StockingMaterial::GeometryBinding StockingMaterial::ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
 	if (!settings.enabled) {
-		return { nullptr, nullptr };
+		return {};
 	}
 
 	auto& cache = GetGeometryLookupCache();
@@ -1268,7 +1491,7 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 	// scene geometry without walking parent chains. It is not the final identity when
 	// the geometry has an actor-owned garment subtree.
 	if (!MaterialMatchesAnyStockingTexture(a_material)) {
-		return { nullptr, nullptr };
+		return {};
 	}
 
 	std::uint32_t ownerFormID = 0;
@@ -1338,10 +1561,17 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 		resolved = FindActiveDefinitionByMaterial(a_material);
 	}
 	if (!resolved) {
-		return { nullptr, nullptr };
+		return {};
 	}
 
-	const auto result = std::make_pair(resolved, FindPreset(resolved->presetId));
+	GeometryBinding result;
+	result.definition = resolved;
+	result.preset = FindPreset(resolved->presetId);
+	if (settings.bakedShader) {
+		if (const auto* snapshot = FindBakedSnapshotForDefinition(*resolved); snapshot && snapshot->parameters.dataTexture) {
+			result.baked = &snapshot->parameters;
+		}
+	}
 	if (a_geometry) {
 		cache.entries.emplace(a_geometry, result);
 	}
@@ -1350,12 +1580,40 @@ std::pair<const StockingDefinition*, const StockingDefinition*> StockingMaterial
 
 const StockingDefinition* StockingMaterial::FindDefinitionForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
-	return ResolveGeometryBinding(a_geometry, a_material).first;
+	return ResolveGeometryBinding(a_geometry, a_material).definition;
 }
 
 const StockingDefinition* StockingMaterial::FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
-	return ResolveGeometryBinding(a_geometry, a_material).second;
+	return ResolveGeometryBinding(a_geometry, a_material).preset;
+}
+
+const StockingDefinition* StockingMaterial::FindParamSourceForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	const GeometryBinding binding = ResolveGeometryBinding(a_geometry, a_material);
+	return binding.baked ? binding.baked : binding.preset;
+}
+
+const StockingDefinition* StockingMaterial::FindParamSourceForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	if (!settings.enabled) {
+		return nullptr;
+	}
+	const StockingDefinition* definition = FindDefinition(a_material);
+	if (!definition) {
+		return nullptr;
+	}
+	if (settings.bakedShader) {
+		if (const auto* snapshot = FindBakedSnapshotForDefinition(*definition); snapshot && snapshot->parameters.dataTexture) {
+			return &snapshot->parameters;
+		}
+	}
+	return FindPreset(definition->presetId);
+}
+
+bool StockingMaterial::IsBakedShaderForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
+{
+	return ResolveGeometryBinding(a_geometry, a_material).baked != nullptr;
 }
 
 bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry) const
@@ -1375,7 +1633,7 @@ bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterial
 		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
 		return false;
 	}
-	return (a_geometry ? FindPresetForGeometry(a_geometry, a_material) : FindPresetForMaterial(a_material)) != nullptr;
+	return (a_geometry ? FindParamSourceForGeometry(a_geometry, a_material) : FindParamSourceForMaterial(a_material)) != nullptr;
 }
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
@@ -1479,6 +1737,9 @@ void StockingMaterial::ScanConsoleSelectedActor()
 		for (const auto& texture : entry.textures) {
 			logger::info("[StockingMaterial] scan     tex '{}'", texture);
 		}
+		for (const auto& normal : entry.normalTextures) {
+			logger::info("[StockingMaterial] scan     normal '{}'", normal);
+		}
 	}
 	scanStatus = std::format("{} garment(s) scanned", scanEntries.size());
 }
@@ -1523,6 +1784,9 @@ int StockingMaterial::CreateTargetDefinition(const ScanEntry& a_entry, const std
 	newDef.targetActorFormID = scanActorFormID;
 	newDef.targetActorName = scanActorFormID == kStockingPlayerRefFormID ? std::string{} : scanActorName;
 	newDef.textures = std::move(textures);
+	newDef.normalTextures = a_entry.normalTextures;
+	std::sort(newDef.normalTextures.begin(), newDef.normalTextures.end());
+	newDef.normalTextures.erase(std::unique(newDef.normalTextures.begin(), newDef.normalTextures.end()), newDef.normalTextures.end());
 	newDef.sourceFile = (std::filesystem::path("Data") / "StockingMaterials" / fileName).generic_string();
 	if (!SaveDefinition(newDef)) {
 		logger::warn("[StockingMaterial] target preset save failed: {}", newDef.sourceFile);
@@ -1611,6 +1875,9 @@ int StockingMaterial::CreateProvisionalTarget(const ScanEntry& a_entry, const st
 	newDef.targetActorFormID = scanActorFormID;
 	newDef.targetActorName = scanActorFormID == kStockingPlayerRefFormID ? std::string{} : scanActorName;
 	newDef.textures = std::move(textures);
+	newDef.normalTextures = a_entry.normalTextures;
+	std::sort(newDef.normalTextures.begin(), newDef.normalTextures.end());
+	newDef.normalTextures.erase(std::unique(newDef.normalTextures.begin(), newDef.normalTextures.end()), newDef.normalTextures.end());
 	newDef.provisional = true;
 	newDef.sourceFile.clear();
 
@@ -1720,7 +1987,8 @@ void StockingMaterial::SelectScanEntry(int a_index)
 	previewTargetName = entry.name;
 	previewTargetTextures = std::move(entryTextures);
 	targetStatus.clear();
-	logger::info("[StockingMaterial] scanning preview for '{}' ({} BaseColor path(s)); click Add to activate", previewTargetName, previewTargetTextures.size());
+	logger::info("[StockingMaterial] scanning preview for '{}' ({} BaseColor, {} Normal); click Add to activate", previewTargetName,
+		previewTargetTextures.size(), entry.normalTextures.size());
 }
 
 void StockingMaterial::ClearPreviewTarget()
@@ -1755,36 +2023,13 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 		}
 	}
 	config["textures"] = a_definition.textures;
+	if (!a_definition.normalTextures.empty()) {
+		config["normalTextures"] = a_definition.normalTextures;
+	}
 	if (!a_definition.presetId.empty()) {
 		config["preset"] = a_definition.presetId;
 	}
-	config["glossiness"] = a_definition.glossiness;
-	config["specularMult"] = a_definition.specularMult;
-	config["anisotropy"] = a_definition.anisotropy;
-	config["fineWeight"] = a_definition.fineWeight;
-	config["normalStrength"] = a_definition.normalStrength;
-	config["fiberRotation"] = a_definition.fiberRotation;
-	config["knitStrength"] = a_definition.knitStrength;
-	config["knitShading"] = a_definition.knitShading;
-	config["knitScale"] = a_definition.knitScale;
-	config["knitRotation"] = a_definition.knitRotation;
-	config["knitCustomPath"] = a_definition.knitCustomPath;
-	config["knitTargetStd"] = a_definition.knitTargetStd;
-	config["knitFlipY"] = a_definition.knitFlipY;
-	config["aoStrength"] = std::clamp(a_definition.aoStrength, 0.0f, 1.0f);
-	config["hsb01"] = true;
-	config["tintHue"] = a_definition.tintHue;
-	config["highlightHue"] = std::clamp(a_definition.highlightHue, 0.0f, 1.0f);
-	config["tintSaturation"] = std::clamp(a_definition.tintSaturation, 0.0f, 1.0f);
-	config["tintOverride"] = a_definition.tintOverride;
-	config["alphaDrivenTint"] = std::clamp(a_definition.alphaDrivenTint, 0.0f, 1.0f);
-	config["tintColorValue"] = std::clamp(a_definition.tintColorValue, 0.0f, 1.0f);
-	config["tintMode"] = a_definition.tintMode;
-	config["tintKeepShading"] = a_definition.tintKeepShading;
-	config["tintSpecularTint"] = a_definition.tintSpecularTint;
-	config["tintThickness"] = a_definition.tintThickness;
-	config["transparency"] = std::clamp(a_definition.transparency, 0.0f, 1.0f);
-	config["overallOpacity"] = std::clamp(a_definition.overallOpacity, 0.0f, 1.0f);
+	AddStockingParameters(config, a_definition);
 
 	std::filesystem::path path(a_definition.sourceFile);
 	if (path.empty()) {
@@ -1802,10 +2047,113 @@ bool StockingMaterial::SaveDefinition(const StockingDefinition& a_definition) co
 	return out.good();
 }
 
+bool StockingMaterial::WriteBakeJob(StockingDefinition& a_equipment, const StockingDefinition& a_preset, std::string& a_outPath) const
+{
+	json job;
+	job["schemaVersion"] = 1;
+	job["kind"] = "StockingMaterialBakeJob";
+
+	json equipment;
+	equipment["name"] = a_equipment.name;
+	equipment["targetActorFormID"] = a_equipment.targetActorFormID;
+	if (!a_equipment.targetActorName.empty()) {
+		equipment["targetActorName"] = a_equipment.targetActorName;
+	}
+	equipment["targetRoot"] = a_equipment.targetRoot;
+	equipment["textures"] = a_equipment.textures;
+	std::vector<std::string> normalTextures = a_equipment.normalTextures;
+	if (RE::Actor* actor = a_equipment.targetActorFormID == kStockingPlayerRefFormID ? RE::PlayerCharacter::GetSingleton() : RE::TESForm::LookupByID<RE::Actor>(a_equipment.targetActorFormID)) {
+		if (RE::NiAVObject* root = actor->Get3D()) {
+			std::unordered_map<std::string, std::string> actorNormals;
+			CollectNormalTextureMap(root, actorNormals);
+			const auto addUnique = [&normalTextures](const std::string& a_normal) {
+				if (!a_normal.empty() && std::find(normalTextures.begin(), normalTextures.end(), a_normal) == normalTextures.end()) {
+					normalTextures.push_back(a_normal);
+				}
+			};
+			for (const std::string& baseTexture : a_equipment.textures) {
+				const std::string canonicalBase = CanonicalTexturePath(baseTexture);
+				const auto found = actorNormals.find(canonicalBase);
+				if (found != actorNormals.end()) {
+					addUnique(found->second);
+				}
+			}
+		}
+	}
+	std::sort(normalTextures.begin(), normalTextures.end());
+	normalTextures.erase(std::unique(normalTextures.begin(), normalTextures.end()), normalTextures.end());
+	if (normalTextures != a_equipment.normalTextures) {
+		a_equipment.normalTextures = normalTextures;
+		if (!a_equipment.sourceFile.empty() && !SaveDefinition(a_equipment)) {
+			logger::warn("[StockingMaterial] could not persist Normal paths for '{}'", a_equipment.name);
+		}
+	}
+	equipment["normalTextures"] = normalTextures;
+	equipment["presetId"] = a_equipment.presetId;
+	equipment["sourceFile"] = a_equipment.sourceFile;
+	job["equipment"] = equipment;
+
+	json preset;
+	preset["presetId"] = a_preset.presetId;
+	preset["name"] = a_preset.name;
+	preset["sourceFile"] = a_preset.sourceFile;
+	job["preset"] = preset;
+
+	json parameters;
+	AddStockingParameters(parameters, a_preset);
+	job["parameters"] = parameters;
+
+	const std::filesystem::path folder = std::filesystem::path("Data") / "StockingMaterials" / "BakeJobs";
+	std::error_code ec;
+	std::filesystem::create_directories(folder, ec);
+	if (ec) {
+		logger::error("[StockingMaterial] bake job folder create failed: {}", ec.message());
+		return false;
+	}
+
+	std::string stem;
+	if (!a_equipment.sourceFile.empty()) {
+		stem = std::filesystem::path(a_equipment.sourceFile).stem().string();
+		const std::string targetPrefix = "target_";
+		if (stem.starts_with(targetPrefix)) {
+			stem.erase(0, targetPrefix.size());
+		}
+	}
+	if (stem.empty()) {
+		stem = std::format("{}_{:08X}", SanitizeFileComponent(a_equipment.name, "target"), a_equipment.targetActorFormID);
+	}
+	const std::filesystem::path jobPath = folder / std::format("bake_{}.json", SanitizeFileComponent(stem, "target"));
+	std::ofstream out(jobPath, std::ios::binary | std::ios::trunc);
+	if (!out) {
+		logger::error("[StockingMaterial] bake job write failed: {}", jobPath.string());
+		return false;
+	}
+	const std::string text = job.dump(2);
+	out.write(text.data(), static_cast<std::streamsize>(text.size()));
+	if (!out.good()) {
+		logger::error("[StockingMaterial] bake job write failed: {}", jobPath.string());
+		return false;
+	}
+
+	a_outPath = jobPath.string();
+	logger::info("[StockingMaterial] bake job saved for '{}' (actor {:08X}, preset '{}', BaseColor {}, Normal {}) -> '{}'", a_equipment.name,
+		a_equipment.targetActorFormID, a_preset.presetId, a_equipment.textures.size(), normalTextures.size(), a_outPath);
+	return true;
+}
+
 void StockingMaterial::DrawSettings()
 {
 	if (!customNormalsScanned) {
 		RefreshCustomNormals();
+	}
+	// Refresh live preset textures every frame. Keep this before the Baked Shader
+	// early return so preview fallbacks and the global enable flag stay current.
+	for (auto& preset : presets) {
+		const auto values = MakeStockingParams(preset, settings.enabled);
+		if (values != preset.dataSnapshot || !preset.dataTexture) {
+			preset.dataTexture = CreateDataTexture(preset);
+			preset.dataSnapshot = values;
+		}
 	}
 
 	// ------------------------------------------------------------------ global switch
@@ -1815,6 +2163,25 @@ void StockingMaterial::DrawSettings()
 			InvalidateBindingRenderPasses();
 		}
 		Util::SettingHint(T("feature.stocking_material.enable_hint", "Off completely stops all Stocking rendering. Active Equipment, presets and scan data are kept."), false);
+		if (ImGui::Checkbox(T("feature.stocking_material.baked_shader", "Baked Shader"), &settings.bakedShader)) {
+			if (settings.bakedShader) {
+				LoadBakedSnapshots();
+			} else {
+				ClearBakedSnapshots();
+			}
+			InvalidateBindingRenderPasses();
+		}
+		Util::SettingHint(T("feature.stocking_material.baked_shader_hint", "Uses each equipment's Bake Texture preset snapshot (re-run Bake Texture to update it) and skips the operations already baked into its maps. Turn it off to edit settings."), false);
+		if (settings.bakedShader) {
+			ImGui::TextDisabled("%s: %zu", T("feature.stocking_material.baked_snapshots", "Bake Texture snapshots"), bakedSnapshots.size());
+			if (bakedSnapshots.empty()) {
+				ImGui::TextDisabled("%s", T("feature.stocking_material.baked_no_snapshots", "No Bake Texture jobs found. Equipment without a snapshot stays on the preview shader."));
+			}
+		}
+	}
+
+	if (settings.bakedShader) {
+		return;
 	}
 
 	if (!presets.empty()) {
@@ -1868,7 +2235,7 @@ void StockingMaterial::DrawSettings()
 		const char* thicknessLabel = T("feature.stocking_material.tint_thickness", "Thickness");
 		Util::FitNextItemWithLabel(thicknessLabel);
 		ImGui::SliderFloat(thicknessLabel, &runtimeDef.tintThickness, 0.0f, 2.0f, "%.2f");
-		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness mode darkens the grazing parts of the surface."));
+		Util::SettingHint(T("feature.stocking_material.tint_thickness_hint", "Thickness darkens grazing parts using the final BaseColor; active when greater than 0."));
 	};
 
 	auto addPreset = [&]() {
@@ -1981,7 +2348,7 @@ void StockingMaterial::DrawSettings()
 				for (int i = 0; i < static_cast<int>(scanEntries.size()); ++i) {
 					const auto& entry = scanEntries[i];
 					ImGui::PushID(i);
-					const std::string label = std::format("{}  ({} mesh)", entry.name, entry.meshCount);
+					const std::string label = std::format("{}  ({} mesh, {} normal)", entry.name, entry.meshCount, entry.normalTextures.size());
 					if (ImGui::Selectable(label.c_str(), selectedScanIndex == i)) {
 						SelectScanEntry(i);
 					}
@@ -2030,8 +2397,10 @@ void StockingMaterial::DrawSettings()
 		if (Util::Button(T("feature.stocking_material.reload", "Reload from disk"))) {
 			ReloadDefinitions();
 			presetStatus.clear();
+			bakeStatus.clear();
 		}
 		Util::SettingHint(T("feature.stocking_material.reload_hint", "Reads equipment JSON files and Presets\\*.json. Each row binds its target actor's 3D targetRoot with a player-scope BaseColor fallback and uses its selected preset."), false);
+		Util::SettingHint(T("feature.stocking_material.bake_job_hint", "Bake Texture writes a JSON snapshot of this row's equipment and bound preset to Data\\StockingMaterials\\BakeJobs."), false);
 
 		if (definitions.empty()) {
 			ImGui::TextDisabled("%s", T("feature.stocking_material.empty", "No active equipment loaded. Scan equipped garments and add one below."));
@@ -2044,7 +2413,7 @@ void StockingMaterial::DrawSettings()
 			}
 			ImGui::PushID(i);
 			const float available = ImGui::GetContentRegionAvail().x;
-			const float nameWidth = std::max(120.0f, available - 250.0f);
+			const float nameWidth = std::max(120.0f, available - 380.0f);
 			const std::string rowLabel = std::format("{}  [{}]", definitions[i].name, actorLabel(definitions[i].targetActorFormID, definitions[i].targetActorName));
 			if (ImGui::Selectable(rowLabel.c_str(), settings.selectedDefinition == i, 0, ImVec2(nameWidth, ImGui::GetFrameHeight()))) {
 				settings.selectedDefinition = i;
@@ -2070,6 +2439,21 @@ void StockingMaterial::DrawSettings()
 			if (Util::Button(T("feature.stocking_material.delete_equipment", "Delete"))) {
 				deleteEquipmentIndex = i;
 			}
+			ImGui::SameLine();
+			ImGui::BeginDisabled(boundPreset == nullptr);
+			if (Util::Button(T("feature.stocking_material.bake_texture", "Bake Texture"))) {
+				if (boundPreset) {
+					std::string jobPath;
+					if (WriteBakeJob(definitions[i], *boundPreset, jobPath)) {
+						bakeStatus = std::format("{} {}", T("feature.stocking_material.bake_snapshot_saved", "Bake snapshot saved:"), jobPath);
+						bakeStatusOk = true;
+					} else {
+						bakeStatus = T("feature.stocking_material.bake_snapshot_failed", "Bake snapshot failed: could not write the job file.");
+						bakeStatusOk = false;
+					}
+				}
+			}
+			ImGui::EndDisabled();
 			ImGui::PopID();
 		}
 		if (deleteEquipmentIndex >= 0) {
@@ -2089,6 +2473,10 @@ void StockingMaterial::DrawSettings()
 				settings.selectedDefinition = std::clamp(settings.selectedDefinition, 0, static_cast<int>(definitions.size()) - 1);
 			}
 			InvalidateBindingRenderPasses();
+		}
+		if (!bakeStatus.empty()) {
+			Util::StatusBanner(bakeStatusOk ? ICON_TI_CHECK : ICON_TI_ALERT_TRIANGLE, bakeStatus.c_str(),
+				bakeStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
 		}
 		if (definitions.empty()) {
 			settings.selectedDefinition = 0;
@@ -2161,18 +2549,8 @@ void StockingMaterial::DrawSettings()
 	// ------------------------------------------------------------------ bake: BaseColor
 	{
 		Util::SectionCard card("##StockingBakeBaseColor", ICON_TI_PALETTE, T("feature.stocking_material.section_bake_basecolor", "Bake → BaseColor"));
-		Util::SettingHint(T("feature.stocking_material.section_bake_basecolor_hint", "Final material: these values are baked into BaseColor. The preview currently shows the live Stocking shader until the baker is implemented."), false);
+		Util::SettingHint(T("feature.stocking_material.section_bake_basecolor_hint", "Final material: these values are baked into BaseColor. Tint uses the Multiply colour model."), false);
 		Util::SettingColumns columns("##StockingBakeBaseColorColumns");
-
-		ImGui::TextDisabled("%s", T("feature.stocking_material.tint_mode", "Tint Mode"));
-		int tintModeIndex = std::clamp(static_cast<int>(def.tintMode), 0, 2);
-		const char* tintModeLabels[3] = {
-			T("feature.stocking_material.tint_mode_clip", "Clip"),
-			T("feature.stocking_material.tint_mode_thickness", "Thickness"),
-			T("feature.stocking_material.tint_mode_multiply", "Multiply")
-		};
-		Util::SegmentedControl("##StockingTintMode", tintModeLabels, 3, tintModeIndex);
-		def.tintMode = static_cast<float>(tintModeIndex);
 
 		const char* coverageLabel = T("feature.stocking_material.tint_coverage", "Coverage");
 		Util::FitNextItemWithLabel(coverageLabel);
@@ -2197,10 +2575,6 @@ void StockingMaterial::DrawSettings()
 		Util::FitNextItemWithLabel(colourValueLabel);
 		ImGui::SliderFloat(colourValueLabel, &def.tintColorValue, 0.0f, 1.0f, "%.2f");
 		Util::SettingHint(T("feature.stocking_material.tint_color_value_hint", "HSB brightness of the tint colour: 0 = black, 1 = full. Coverage decides whether the colour is applied."), false);
-
-		const char* keepShadingLabel = T("feature.stocking_material.tint_keep_shading", "Keep Fabric Shading");
-		Util::FitNextItemWithLabel(keepShadingLabel);
-		ImGui::SliderFloat(keepShadingLabel, &def.tintKeepShading, 0.0f, 1.0f, "%.2f");
 
 		columns.Next();
 
@@ -2292,19 +2666,12 @@ void StockingMaterial::DrawSettings()
 				saveStatusOk ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
 		}
 	}
-
-	// Refresh parameter textures for live presets every frame. Bake previews follow
-	// the global enable switch.
-	for (auto& preset : presets) {
-		const auto values = MakeStockingParams(preset, settings.enabled);
-		if (values != preset.dataSnapshot || !preset.dataTexture) {
-			preset.dataTexture = CreateDataTexture(preset);
-			preset.dataSnapshot = values;
-		}
-	}
 }
 void StockingMaterial::DrawDebugSection()
 {
+	if (settings.bakedShader) {
+		return;
+	}
 	Util::DebugSection section;
 	if (!section) {
 		return;
@@ -2316,7 +2683,7 @@ void StockingMaterial::DrawDebugSection()
 		ImGui::SameLine();
 		ImGui::TextDisabled("%s", scanStatus.c_str());
 	}
-	section.Hint(T(TKEY("scan_hint"), "Read-only list of equipped garment subtrees with one representative BaseColor path."));
+	section.Hint(T(TKEY("scan_hint"), "Read-only list of equipped garment subtrees with one representative BaseColor path and its Normal count."));
 	for (const auto& entry : scanEntries) {
 		ImGui::BulletText(T(TKEY("scan_mesh"), "%s (%u mesh)"), entry.name.c_str(), entry.meshCount);
 		const std::string displayPath = GetScanEntryDisplayPath(entry);

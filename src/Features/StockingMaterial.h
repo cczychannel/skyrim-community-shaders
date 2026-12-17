@@ -32,7 +32,8 @@ inline constexpr std::uint32_t kStockingPlayerRefFormID = 0x00000014;
 struct StockingDefinition
 {
 	std::string name;
-	std::vector<std::string> textures;  // normalized lowercase diffuse texture paths
+	std::vector<std::string> textures;        // normalized lowercase diffuse texture paths
+	std::vector<std::string> normalTextures;  // normalized lowercase normal texture paths
 
 	float glossiness = 0.85f;
 	float specularMult = 1.0f;
@@ -49,8 +50,6 @@ struct StockingDefinition
 	float tintOverride = 0.0f;
 	float tintColorValue = 1.0f;   // HSB brightness (value) of the tint colour, 0..1
 	float alphaDrivenTint = 0.0f;  // 0..1: scales Coverage by the original texture alpha
-	float tintMode = 0.0f;
-	float tintKeepShading = 1.0f;
 	float tintSpecularTint = 0.25f;
 	float tintThickness = 1.0f;
 	float transparency = 0.0f;    // 0..1 linear opacity multiplier (0 = original, 1 = fully transparent)
@@ -76,6 +75,19 @@ struct StockingDefinition
 
 	eastl::unique_ptr<Texture2D> dataTexture;
 	std::array<float, 32> dataSnapshot{};
+};
+
+/** @brief Runtime parameter snapshot loaded from one equipment's Bake Texture job. */
+struct StockingBakedSnapshot
+{
+	StockingDefinition parameters;
+	std::string equipmentSourceFile;
+	std::string equipmentName;
+	std::string targetRoot;
+	std::uint32_t targetActorFormID = kStockingPlayerRefFormID;
+	std::vector<std::string> textures;
+	std::string jobPath;
+	std::string presetId;
 };
 
 /**
@@ -125,6 +137,19 @@ public:
 	bool IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry = nullptr) const;
 	/** @brief Turns a matching native lighting material into the stocking material type. */
 	bool EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property);
+	/** @brief Resolves the parameter source: baked snapshot when available, otherwise the bound live preset. */
+	const StockingDefinition* FindParamSourceForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief Same as FindParamSourceForGeometry for callers without a geometry. */
+	const StockingDefinition* FindParamSourceForMaterial(const RE::BSLightingShaderMaterialBase* a_material) const;
+	/** @brief True when the current draw should use the baked shader permutation. */
+	bool IsBakedShaderForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
+
+	struct GeometryBinding
+	{
+		const StockingDefinition* definition = nullptr;
+		const StockingDefinition* preset = nullptr;
+		const StockingDefinition* baked = nullptr;
+	};
 	/** @brief Read-only: lists the console-selected actor's equipped garment subtrees and diffuse textures. */
 	void ScanConsoleSelectedActor();
 	/** @brief Reloads definitions from Data\\StockingMaterials and rebuilds their data textures. */
@@ -133,9 +158,11 @@ public:
 	static void BeginRenderPass(const RE::BSRenderPass* a_pass);
 	static void EndRenderPass();
 	static bool IsStockingRenderPassActive();
+	static bool IsStockingBakedRenderPassActive();
 
-	std::vector<StockingDefinition> definitions;  // active equipment entries
-	std::vector<StockingDefinition> presets;      // pure parameter presets
+	std::vector<StockingDefinition> definitions;        // active equipment entries
+	std::vector<StockingDefinition> presets;            // pure parameter presets
+	std::vector<StockingBakedSnapshot> bakedSnapshots;  // per-equipment snapshots saved by Bake Texture
 	std::unordered_map<std::string, std::size_t> byTexture;
 	std::string status;
 	bool loadedDefinitions = false;
@@ -148,7 +175,8 @@ public:
 	{
 		int selectedDefinition = 0;
 		int selectedPreset = 0;
-		bool enabled = true;  // global Stocking rendering switch
+		bool enabled = true;       // global Stocking rendering switch
+		bool bakedShader = false;  // use each equipment's Bake Texture snapshot and skip baked operations
 	} settings;
 
 	// UI state
@@ -158,6 +186,8 @@ public:
 	std::unordered_set<const void*> hijackLogged;  // diagnostic dedup for hijack-test matches
 	std::string presetStatus;
 	bool presetStatusOk = true;
+	std::string bakeStatus;
+	bool bakeStatusOk = true;
 	bool customNormalsScanned = false;
 	bool scanListCollapsed = false;
 	int selectedScanIndex = -1;
@@ -175,6 +205,7 @@ public:
 		std::string texture;
 		std::uint32_t meshCount = 0;
 		std::vector<std::string> textures;
+		std::vector<std::string> normalTextures;
 	};
 	std::vector<ScanEntry> scanEntries;
 	std::string scanStatus;
@@ -182,10 +213,14 @@ public:
 private:
 	void LoadDefinitions();
 	void LoadPresets();
+	void ClearBakedSnapshots();
+	bool LoadBakedSnapshots();
+	const StockingBakedSnapshot* FindBakedSnapshotForDefinition(const StockingDefinition& a_definition) const;
 	void RebuildDataTextures();
 	eastl::unique_ptr<Texture2D> CreateDataTexture(const StockingDefinition& a_definition) const;
 	bool LoadCustomKnit(StockingDefinition& a_definition) const;
 	bool SaveDefinition(const StockingDefinition& a_definition) const;
+	bool WriteBakeJob(StockingDefinition& a_equipment, const StockingDefinition& a_preset, std::string& a_outPath) const;
 	bool MaterialMatchesAnyStockingTexture(const RE::BSLightingShaderMaterialBase* a_material) const;
 	void SelectScanEntry(int a_index);
 	void ClearPreviewTarget();
@@ -195,7 +230,7 @@ private:
 	void RebuildTextureIndex();
 	void InvalidateBindingRenderPasses();
 	void InvalidateGeometryLookupCache();
-	std::pair<const StockingDefinition*, const StockingDefinition*> ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
+	GeometryBinding ResolveGeometryBinding(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const;
 	int CreateTargetDefinition(const ScanEntry& a_entry, const std::unordered_set<std::string>& a_textures);
 	std::string GetScanEntryDisplayPath(const ScanEntry& a_entry) const;
 	void RefreshCustomNormals();

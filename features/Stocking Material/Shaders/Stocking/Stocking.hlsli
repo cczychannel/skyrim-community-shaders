@@ -8,21 +8,25 @@
 #include "Common/LightingCommon.hlsli"
 #include "Common/Math.hlsli"
 
-// [demo] Stocking material shading. Only compiled for the CS_STOCKING_MATERIAL permutation.
+// Stocking material shading. Compiled for the CS_STOCKING_MATERIAL permutation.
+// CS_STOCKING_MATERIAL_BAKED selects the variant that consumes already-baked BaseColor/Normal
+// maps and skips every preview-side operation.
 //
 // Per-material parameters are uploaded through a small data texture owned by the material
 // definition (8 x 1 RGBA32F, sampled at the texel centres):
 //   texel 0: glossiness (0..1), specular mult, anisotropy, fine weight
 //   texel 1: normal strength, fibre rotation (deg), knit strength, unused (thread shading removed)
 //   texel 2: tint hue (0..1 turns), tint saturation, tint coverage, alpha-driven tint
-//   texel 3: tint mode, tint keep shading, tint specular tint, tint thickness
+//   texel 3: unused, unused, tint specular tint, tint thickness
 //   texel 4: AO strength, tint colour brightness (HSB value), unused, transparency
 //   texel 5: knit scale, knit rotation (deg), overall opacity
 //   texel 6: highlight hue (0..1 turns), bake-preview enabled (1/0), reserved, reserved
 // t104/t107 are unused by other lighting-shader features (t124 is used by LandscapeSeams
 // and t125-t127 by ViewAtmosphere, which caused a shader-compile register collision).
 Texture2D<float4> TexStockingParams : register(t104);
+#if !defined(CS_STOCKING_MATERIAL_BAKED)
 Texture2D<float4> TexStockingKnit : register(t107);
+#endif
 
 namespace Stocking
 {
@@ -62,18 +66,14 @@ namespace Stocking
 	}
 
 	/** @brief Applies the stocking colour model to material.BaseColor (before the lighting composite). */
+#if !defined(CS_STOCKING_MATERIAL_BAKED)
 	void ApplyBaseColor(inout MaterialProperties a_material, float a_sourceAlpha)
 	{
 		if (BakePreviewEnabled() <= 0.5) {
 			return;
 		}
 		const float4 params2 = Param(2);
-		const float4 params3 = Param(3);
 		const float4 params4 = Param(4);
-
-		// KeepShading uses the fabric's own luminance (its transparency cues), captured before any
-		// colour slider runs, so hue/saturation/brightness can only change colour, never translucency.
-		const float fabricLuma = saturate(dot(a_material.BaseColor, float3(0.2126, 0.7152, 0.0722)) * 2.0);
 
 		// Coverage is the master switch for every added colour: at Coverage=0 the fabric keeps
 		// its original colour, and hue/saturation do not touch it either.
@@ -101,17 +101,13 @@ namespace Stocking
 			const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
 			// H/S/B describe the exact tint colour only (HSB, all 0..1).
 			const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
-			if (params3.x > 1.5) {
-				tint = lerp(tint, target, effectiveCoverage);
-			} else {
-				const float structure = lerp(0.35, 1.0, fabricLuma);
-				const float gain = lerp(1.0, structure, saturate(params3.y));
-				tint = lerp(tint, target * gain, effectiveCoverage);
-			}
+			// Multiply is the only colour model; Clip/Thickness were removed.
+			tint = lerp(tint, target, effectiveCoverage);
 		}
 
 		a_material.BaseColor = max(tint, 0.0);
 	}
+#endif
 
 	void DirectLight(out DirectLightingOutput a_output, DirectContext a_context, MaterialProperties a_material, float3x3 a_tbnTr, float2 a_uv)
 	{
@@ -119,14 +115,27 @@ namespace Stocking
 
 		const float4 params0 = Param(0);
 		const float4 params1 = Param(1);
-		const float4 params2 = Param(2);
 		const float4 params3 = Param(3);
-		const float4 params4 = Param(4);
-		const float4 params5 = Param(5);
 		const float4 params6 = Param(6);
 
 		const float3 L = normalize(a_context.lightDir);
 		const float3 V = normalize(a_context.viewDir);
+
+#if defined(CS_STOCKING_MATERIAL_BAKED)
+		// The baked Normal map is already the final normal: no NormalStrength mix and no weave sample.
+		const float3 Nspec = normalize(a_context.worldNormal);
+		float3 T = a_tbnTr[0];
+		const float tLen2 = dot(T, T);
+		if (tLen2 > 1e-8) {
+			T *= rsqrt(tLen2);
+		}
+		if (tLen2 < 1e-8 || abs(dot(T, Nspec)) > 0.99) {
+			T = cross(Nspec, abs(Nspec.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0));
+		}
+		T = normalize(T);
+#else
+		const float4 params2 = Param(2);
+		const float4 params5 = Param(5);
 
 		// Geometric normal; the normal-mapped normal is mixed in through NormalStrength.
 		float3 N = a_context.vertexNormal;
@@ -181,6 +190,7 @@ namespace Stocking
 
 		// Sum, renormalise, then rebuild the fibre axis from the combined normal.
 		const float3 Nspec = normalize(N + tilt);
+#endif
 
 		float rotSin, rotCos;
 		sincos(radians(params1.y), rotSin, rotCos);
@@ -206,12 +216,6 @@ namespace Stocking
 		a_output.specular = 0;
 		a_output.transmission = specular;
 
-		// Tint follow-through: the highlight follows the hue, and Thickness mode darkens the
-		// grazing parts (Beer-Lambert absorption).
-		const float3 hueUnit = saturate(abs(frac(params2.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-		// Same HSB target colour as ApplyBaseColor (used by Thickness).
-		const float3 target = params4.y * lerp(float3(1.0, 1.0, 1.0), hueUnit, saturate(params2.y));
-
 		// Highlight colour is a runtime-only feature: its hue comes purely from
 		// Highlight Hue (HSB H at full saturation/value), independent of the main tint's
 		// hue/saturation/brightness. Highlight Tint only controls the mix strength.
@@ -224,18 +228,18 @@ namespace Stocking
 			a_output.transmission *= specTint;
 		}
 
-		// Thickness mode follows the stocking colour: denser/grazing parts deepen toward the
-		// HSB tint colour (same absorption as v15). It works independently of Coverage and only
-		// deepens the diffuse fabric colour; the highlight colour/material is left untouched.
-		if (params3.x > 0.5 && params3.x < 1.5 && params3.w > 0.0) {
+		// Thickness reads the final BaseColor (preview-tinted in preview mode, baked in the
+		// baked permutation). Its slider alone gates it; the old Tint Mode dependency is gone.
+		if (params3.w > 0.0) {
 			const float ndv = saturate(dot(Nspec, V));
 			const float path = saturate((1.0 / max(ndv, 0.35) - 1.0) * 0.8) * params3.w;
-			const float3 absorb = -log(max(target, 0.02)) + 0.8;
+			const float3 absorb = -log(max(a_material.BaseColor, 0.02)) + 0.8;
 			const float3 depth = exp(-absorb * path * 2.0);
 			a_output.diffuse *= depth;
 		}
 	}
 
+#if !defined(CS_STOCKING_MATERIAL_BAKED)
 	/** @brief Baked weave AO mask, sampled with the same tiling/rotation as the weave normal. */
 	float SampleWeaveAo(float2 a_uv)
 	{
@@ -297,6 +301,7 @@ namespace Stocking
 		const float transparencyScale = 1.0 + 2.0 * (1.0 - overall);
 		return saturate(1.0 - (1.0 - alphaBeforeOverall) * transparencyScale);
 	}
+#endif
 
 	void GetIndirectLobeWeights(out IndirectLobeWeights a_lobeWeights, IndirectContext a_context, MaterialProperties a_material)
 	{

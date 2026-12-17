@@ -2128,7 +2128,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-#	if defined(CS_STOCKING_MATERIAL)
+#	if defined(CS_STOCKING_MATERIAL) && !defined(CS_STOCKING_MATERIAL_BAKED)
 	Stocking::ApplyBaseColor(material, baseColor.w);
 #	endif
 
@@ -3257,7 +3257,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif  // ANISOTROPIC_ALPHA
 
-#		if defined(CS_STOCKING_MATERIAL)
+#		if defined(CS_STOCKING_MATERIAL) && !defined(CS_STOCKING_MATERIAL_BAKED)
 	alpha = Stocking::ApplyOpacity(alpha);
 	{
 		const float4 aoColorAlpha = Stocking::ApplyOcclusionOverlay(float4(color.xyz, alpha), uvOriginal);
