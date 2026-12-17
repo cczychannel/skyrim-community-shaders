@@ -45,6 +45,25 @@ namespace
 		return a_path;
 	}
 
+	// Body and hand skin maps are shared actor textures, not stocking materials.
+	// Keep them out of target matching and Bake/job output.
+	bool IsExcludedSkinTexture(std::string_view a_path)
+	{
+		const std::string path = NormalizeTexturePath(std::string(a_path));
+		static constexpr const char* kExcludedTokens[] = {
+			"\\bodychange\\",
+			"\\femalebody",
+			"\\femalehands",
+			"\\femalehead",
+			"\\malebody",
+			"\\malehands",
+			"\\malehead",
+		};
+		return std::any_of(std::begin(kExcludedTokens), std::end(kExcludedTokens), [&](const char* a_token) {
+			return path.find(a_token) != std::string::npos;
+		});
+	}
+
 	std::uint64_t Fnv1a64(const std::string& a_text)
 	{
 		std::uint64_t hash = 14695981039346656037ull;
@@ -441,26 +460,9 @@ namespace
 				return renderPasses;
 			}
 
-			if (feature.shaderHijackTest.load(std::memory_order_relaxed)) {
-				auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
-				const bool alreadyStocking = IsStockingMaterial(a_property->material);
-				if (!alreadyStocking && !feature.IsShaderHijackMaterial(base, a_geometry)) {
-					return renderPasses;
-				}
-				if (!alreadyStocking && feature.hijackLogged.insert(base).second) {
-					const bool isPbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(base);
-					const auto* def = feature.FindDefinitionForGeometry(a_geometry, base);
-					logger::info("[StockingMaterial] hijack-test matched '{}': {} material (feature {}, diffuse '{}')",
-						def ? def->name : std::string("<unknown>"),
-						isPbr ? "PBR" : "native",
-						static_cast<int>(base ? base->GetFeature() : RE::BSShaderMaterial::Feature::kDefault),
-						base && base->diffuseTexture ? base->diffuseTexture->name.c_str() : "");
-				}
-			} else {
-				feature.EnsureStockingMaterial(a_property);
-				if (!IsStockingMaterial(a_property->material)) {
-					return renderPasses;
-				}
+			feature.EnsureStockingMaterial(a_property);
+			if (!IsStockingMaterial(a_property->material)) {
+				return renderPasses;
 			}
 
 			for (auto* pass = renderPasses->head; pass != nullptr; pass = pass->next) {
@@ -514,7 +516,7 @@ namespace
 					auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(base);
 					if (material->diffuseTexture) {
 						const char* name = material->diffuseTexture->name.c_str();
-						if (name && *name) {
+						if (name && *name && !IsExcludedSkinTexture(name)) {
 							const bool seen = std::any_of(a_entry.textures.begin(), a_entry.textures.end(), [name](const std::string& a_existing) {
 								return _stricmp(a_existing.c_str(), name) == 0;
 							});
@@ -602,7 +604,7 @@ namespace
 				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 					property && property->material) {
 					auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
-					if (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry)) {
+					if (IsStockingMaterial(property->material)) {
 						if (const auto* preset = feature.FindPresetForGeometry(a_pass->geometry, base)) {
 							if (preset->dataTexture) {
 								ID3D11ShaderResourceView* srv = preset->dataTexture->srv.get();
@@ -627,7 +629,7 @@ namespace
 		static void thunk(RE::BSLightingShader* a_shader, RE::BSLightingShaderMaterialBase const* a_material)
 		{
 			auto& feature = globals::features::stockingMaterial;
-			if (feature.settings.enabled && a_material && (StockingMaterial::IsStockingRenderPassActive() || IsStockingMaterial(a_material) || feature.IsShaderHijackMaterial(a_material))) {
+			if (feature.settings.enabled && a_material && (StockingMaterial::IsStockingRenderPassActive() || IsStockingMaterial(a_material))) {
 				SetupStockingMaterialConstants(a_shader, a_material);
 				return;
 			}
@@ -648,9 +650,8 @@ void StockingMaterial::BeginRenderPass(const RE::BSRenderPass* a_pass)
 	}
 	auto* property = static_cast<RE::BSLightingShaderProperty*>(a_pass->shaderProperty);
 	if (property->material) {
-		auto* base = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
 		auto& feature = globals::features::stockingMaterial;
-		if (feature.settings.enabled && (IsStockingMaterial(property->material) || feature.IsShaderHijackMaterial(base, a_pass->geometry))) {
+		if (feature.settings.enabled && IsStockingMaterial(property->material)) {
 			g_stockingRenderPass = true;
 		}
 	}
@@ -1008,6 +1009,11 @@ void StockingMaterial::LoadDefinitions()
 			for (auto& texture : def.textures) {
 				texture = NormalizeTexturePath(texture);
 			}
+			def.textures.erase(
+				std::remove_if(def.textures.begin(), def.textures.end(), [](const std::string& a_texture) {
+					return IsExcludedSkinTexture(a_texture);
+				}),
+				def.textures.end());
 			if (def.textures.empty()) {
 				++failed;
 				continue;
@@ -1356,26 +1362,6 @@ const StockingDefinition* StockingMaterial::FindDefinitionForGeometry(const RE::
 const StockingDefinition* StockingMaterial::FindPresetForGeometry(const RE::BSGeometry* a_geometry, const RE::BSLightingShaderMaterialBase* a_material) const
 {
 	return ResolveGeometryBinding(a_geometry, a_material).second;
-}
-
-bool StockingMaterial::IsShaderHijackMaterial(const RE::BSLightingShaderMaterialBase* a_material, const RE::BSGeometry* a_geometry) const
-{
-	if (!settings.enabled || !shaderHijackTest.load(std::memory_order_relaxed) || !a_material) {
-		return false;
-	}
-	if (a_material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
-		return false;
-	}
-	if (IsStockingMaterial(a_material)) {
-		return false;
-	}
-	// Same special-material exclusions as the regular conversion path.
-	const auto feature = a_material->GetFeature();
-	if (feature == RE::BSShaderMaterial::Feature::kEye || feature == RE::BSShaderMaterial::Feature::kFaceGen ||
-		feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
-		return false;
-	}
-	return (a_geometry ? FindPresetForGeometry(a_geometry, a_material) : FindPresetForMaterial(a_material)) != nullptr;
 }
 
 bool StockingMaterial::EnsureStockingMaterial(RE::BSLightingShaderProperty* a_property)
