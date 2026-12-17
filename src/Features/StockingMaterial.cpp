@@ -1426,6 +1426,8 @@ const StockingDefinition* StockingMaterial::FindActiveDefinitionByMaterial(const
 		definitions[it->second].targetActorFormID == kStockingPlayerRefFormID) {
 		return &definitions[it->second];
 	}
+	// A provisional scan-preview target can shadow an active item in byTexture
+	// when they share a texture. Always fall back to the live player-scoped active list.
 	for (const auto& definition : definitions) {
 		if (definition.provisional || definition.targetActorFormID != kStockingPlayerRefFormID) {
 			continue;
@@ -1441,6 +1443,23 @@ const StockingDefinition* StockingMaterial::FindActiveDefinitionByMaterial(const
 
 const StockingDefinition* StockingMaterial::FindDefinition(const RE::BSLightingShaderMaterialBase* a_material) const
 {
+	if (!settings.enabled) {
+		return nullptr;
+	}
+	if (!a_material || !a_material->diffuseTexture) {
+		return nullptr;
+	}
+	const char* name = a_material->diffuseTexture->name.c_str();
+	if (!name || !*name) {
+		return nullptr;
+	}
+	const std::string normalized = NormalizeTexturePath(name);
+	// The currently selected scan target has priority over active equipment.
+	const auto live = byTexture.find(normalized);
+	if (live != byTexture.end() && definitions[live->second].provisional &&
+		definitions[live->second].targetActorFormID == kStockingPlayerRefFormID) {
+		return &definitions[live->second];
+	}
 	return FindActiveDefinitionByMaterial(a_material);
 }
 
@@ -1554,10 +1573,18 @@ StockingMaterial::GeometryBinding StockingMaterial::ResolveGeometryBinding(const
 
 	const StockingDefinition* resolved = nullptr;
 	if (owned) {
-		for (const auto& equipment : definitions) {
-			if (!equipment.provisional && equipment.targetActorFormID == ownerFormID && TargetRootMatches(equipment, garmentRoot)) {
-				resolved = &equipment;
+		for (const auto& definition : definitions) {
+			if (definition.provisional && definition.targetActorFormID == ownerFormID && TargetRootMatches(definition, garmentRoot)) {
+				resolved = &definition;
 				break;
+			}
+		}
+		if (!resolved) {
+			for (const auto& equipment : definitions) {
+				if (!equipment.provisional && equipment.targetActorFormID == ownerFormID && TargetRootMatches(equipment, garmentRoot)) {
+					resolved = &equipment;
+					break;
+				}
 			}
 		}
 	}
@@ -1827,7 +1854,6 @@ void StockingMaterial::InvalidateGeometryLookupCache()
 
 void StockingMaterial::RebuildTextureIndex()
 {
-	// Scan previews are UI-only until committed; only active equipment takes part in matching.
 	byTexture.clear();
 	for (std::size_t i = 0; i < definitions.size(); ++i) {
 		if (definitions[i].provisional) {
@@ -1835,6 +1861,15 @@ void StockingMaterial::RebuildTextureIndex()
 		}
 		for (const auto& texture : definitions[i].textures) {
 			byTexture.try_emplace(texture, i);
+		}
+	}
+	// The scan-preview equipment deliberately overrides its target textures.
+	for (std::size_t i = 0; i < definitions.size(); ++i) {
+		if (!definitions[i].provisional) {
+			continue;
+		}
+		for (const auto& texture : definitions[i].textures) {
+			byTexture[texture] = i;
 		}
 	}
 }
