@@ -968,6 +968,10 @@ bool UseSkylightingShadowVisibility()
 #		include "Hair/Hair.hlsli"
 #	endif
 
+#	if defined(CS_STOCKING_MATERIAL)
+#		include "Stocking/Stocking.hlsli"
+#	endif
+
 #	if defined(LANDSCAPE)
 #		include "Common/LightingLandscape.hlsli"
 #	endif
@@ -2232,6 +2236,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(CS_STOCKING_MATERIAL) && !defined(CS_STOCKING_MATERIAL_BAKED)
+	Stocking::ApplyBaseColor(material, baseColor.w);
+#	endif
+
 	bool dynamicCubemap = false;
 
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
@@ -2588,6 +2596,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		dirLightContext.backTransmissionVisibility = PBR::GetThinSurfaceBackTransmissionVisibility(thinSurfaceFaceNormal, DirLightDirection);
 #	else
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
+#		if defined(CS_STOCKING_MATERIAL)
+	dirLightContext.positionWS = input.WorldPosition.xyz;
+#		endif
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
 		float NdotV = saturate(abs(dot(dirLightContext.worldNormal, dirLightContext.viewDir)) + EPSILON_DOT_CLAMP);
@@ -2667,6 +2678,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 #			else
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, normalizedLightDirection, lightColor, lightShadow, lightShadow);
+#				if defined(CS_STOCKING_MATERIAL)
+		pointLightContext.positionWS = input.WorldPosition.xyz;
+#				endif
 #				if defined(CS_HAIR_SHADING)
 		if (SharedData::hairSpecularSettings.Enabled) {
 			float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, normalizedLightDirection, screenNoise);
@@ -2796,6 +2810,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			pointLightContext.backTransmissionVisibility = PBR::GetThinSurfaceBackTransmissionVisibility(thinSurfaceFaceNormal, normalizedLightDirection);
 #			else
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, normalizedLightDirection, lightColor, pointLightShadow, pointLightShadow);
+#				if defined(CS_STOCKING_MATERIAL)
+		pointLightContext.positionWS = input.WorldPosition.xyz;
+#				endif
 #				if defined(CS_HAIR_SHADING)
 		if (SharedData::hairSpecularSettings.Enabled) {
 			float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, normalizedLightDirection, screenNoise);
@@ -3322,6 +3339,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 	}
 #		endif  // ANISOTROPIC_ALPHA
+
+#		if defined(CS_STOCKING_MATERIAL) && !defined(CS_STOCKING_MATERIAL_BAKED)
+	alpha = Stocking::ApplyOpacity(alpha);
+	{
+		const float4 aoColorAlpha = Stocking::ApplyOcclusionOverlay(float4(color.xyz, alpha), uvOriginal);
+		color.xyz = aoColorAlpha.xyz;
+		alpha = aoColorAlpha.w;
+	}
+#		endif
 
 	psout.Diffuse.w = alpha;
 #	endif

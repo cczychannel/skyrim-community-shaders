@@ -753,6 +753,10 @@ namespace SIE
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
 			LandscapeSeams = 1 << 5,
+			// The engine clears bits 6-8 when it derives vertex/pixel descriptors, so CS re-injects
+			// this flag at BeginTechnique for stocking passes (see Hooks::BSShader_BeginTechnique).
+			StockingMaterial = 1 << 6,
+			StockingMaterialBaked = 1 << 7,
 			// Community Shaders end
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
